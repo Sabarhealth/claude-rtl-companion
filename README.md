@@ -216,6 +216,33 @@ so `/plugin update rtl-companion` pulls the latest `inject-snippet.js`
 along with the command. Nothing to paste, nothing to copy between
 machines.
 
+To stop having to remember that command, turn on auto-update for this
+marketplace. It is **per machine** -- the setting lives in
+`~/.claude/plugins/known_marketplaces.json`, which is deliberately outside
+the config repo, so it cannot be shared and each person sets it once:
+
+```json
+"claude-rtl-companion": {
+  "source": { "source": "github", "repo": "Sabarhealth/claude-rtl-companion" },
+  "lastUpdated": "...",
+  "autoUpdate": true
+}
+```
+
+A plugin install is pinned to the version in `plugin.json`
+(`~/.claude/plugins/cache/claude-rtl-companion/rtl-companion/<version>/`),
+so bump that version whenever the snippet changes -- without a bump there is
+nothing for an update to pick up.
+
+Note that the three distribution channels are not equivalent:
+
+| Channel | Updates itself? |
+| --- | --- |
+| Cloned repo (launcher, snippet, extension files) | **Yes** -- `Update-RepoQuietly` runs `git pull --ff-only` on every launch and every inject. |
+| Plugin (`/rtl`, the bundled snippet) | Only with auto-update on, or `/plugin update rtl-companion`. |
+| A snippet saved by hand in DevTools | **Never.** It is a private copy. Since the injector and the hook read straight from the file, that copy can simply be abandoned. |
+| Browser extension on claude.ai | Files update with the pull, but Chrome/Edge must reload the extension. |
+
 ### Upgrading from `claude-rtl`
 
 The plugin used to be called `claude-rtl`. Claude Code 2.1.321 and newer

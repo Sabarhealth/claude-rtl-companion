@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documented: how an update actually reaches another machine
+- Auto-update is now on for this marketplace locally, which is what had kept
+  the installed plugin on an old commit (v19) while the repo was at v21. The
+  setting lives in `~/.claude/plugins/known_marketplaces.json`, and that path
+  is gitignored in the config repo on purpose -- so it is **per machine** and
+  cannot be shared. The README now carries the snippet to set it.
+- A plugin install is pinned to the version in `plugin.json`, so the version
+  must be bumped whenever the snippet changes or an update has nothing to pick
+  up.
+- Added a table of the distribution channels, because they are not equivalent:
+  a cloned repo self-updates on every launch and inject; the plugin needs
+  auto-update or `/plugin update`; a snippet saved by hand in DevTools never
+  updates at all (and can now be abandoned, since the injector and hook read
+  the file directly); the browser extension needs Chrome/Edge to reload it.
+
 ### Added: `-Mode Watch` -- the Developer-menu click is now the only manual step
 - Everything after that click was already automatic, but only if something was
   there to notice it. A one-shot injection attempt wins only when the click
