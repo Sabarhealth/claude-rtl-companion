@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: the inspector port moved from 9229 to 6665 -- `-Mode Inject` could not connect at all
+- Claude 19.9903 opens the main-process inspector on **6665**, not Node's
+  default 9229, and now prints it in the menu label itself: *Enable Main
+  Process Debugger (localhost:6665)*. Evidence in the bundle:
+  `W5o=6665` and `ae.open(W5o)` behind that menu item's click handler.
+- Both scripts had 9229 hard-coded, so the whole injection path was dead on
+  the new build: `-Mode Inject` reported "Main-process inspector is not open"
+  even with the debugger enabled, and `cdp-inject.ps1` exited 1.
+- Both now probe `6665`, then `9229`, so one copy serves both builds.
+  `cdp-inject.ps1 -Port` still forces a specific port, and the run prints
+  which one answered.
+
+### Known risk: developer mode can be switched off by workspace policy
+- The Developer menu, and with it the whole injection route, is gated on
+  `J().workspace?.developerModeEnabled !== false`. A managed workspace that
+  sets it to false removes the menu item, and there is no fallback -- every
+  other door is closed (below).
+
+### Re-checked the automation question on 19.9903 -- still no unattended route
+- **Node inspector / CDP:** the menu item is the only opener. No
+  `inspector.open` elsewhere, no `_debugProcess`, no `--inspect` handler.
+  `NODE_OPTIONS` is only *read* (to detect debugging), never honoured as an
+  enabler.
+- **Own Chromium extension:** the loader reads `<userData>\Extensions`, but
+  verifies every folder before loading: the manifest `key` must hash to the
+  store id, the manifest must be byte-identical to the store's signed copy,
+  `_metadata/verified_contents.json` must be present, and every file must
+  match its hash (an extra file, a missing list or a symlink is refused). A
+  hand-made folder cannot pass. `<userData>\Claude Extensions` is the DXT
+  location, not Chromium extensions.
+- **A supported inject hook:** none. Every `insertCSS` and
+  `registerPreloadScript` call uses an app-bundled path; no `userStyles`,
+  `userScripts` or user-supplied preload; `developer_settings.json` still
+  takes only `allowDevTools`.
+- So the manual step stays exactly one menu click per app run, and the hook
+  added earlier still covers everything opened after it.
+
 ### Fixed: Claude 19.9903 moved its user-data folder -- `EnableDevMode` was writing to a dead path
 - Claude 19.9903 (2026-11-23) moved the whole user-data folder from
   `%APPDATA%\Claude` to `%LOCALAPPDATA%\Claude-Data\claude_<publisherId>`,

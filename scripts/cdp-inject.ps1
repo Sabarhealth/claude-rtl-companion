@@ -7,7 +7,8 @@
     chat content lives in a separate WebContentsView that no menu item and no
     accelerator can attach DevTools to. The app does, however, ship
     "Enable Main Process Debugger" (Developer menu), which opens Node's
-    inspector on 127.0.0.1:9229. From there we can talk to the main process
+    inspector on 127.0.0.1 (port 6665 on 19.9903+, 9229 before it; the menu
+    label shows the port). From there we can talk to the main process
     directly and call webContents.executeJavaScript() on EVERY view -- no UI
     automation, no focus stealing, no keystrokes. This is both simpler and far
     more resilient than driving the DevTools UI.
@@ -19,7 +20,7 @@
     Path to inject-snippet.js (defaults to ../scripts/inject-snippet.js).
 
 .PARAMETER Port
-    Inspector port (default 9229).
+    Inspector port. Omit it to probe the known ports (6665, then 9229).
 
 .PARAMETER ListOnly
     Only list the app's webContents (id, type, url) and exit.
@@ -27,7 +28,7 @@
 [CmdletBinding()]
 param(
     [string]$SnippetPath,
-    [int]$Port = 9229,
+    [int]$Port = 0,
     [switch]$ListOnly,
 
     # Evaluate an arbitrary expression in the MAIN process and print the
@@ -48,13 +49,24 @@ function Write-Err  { param($Msg) Write-Host "[cdp-inject] $Msg" -ForegroundColo
 # --------------------------------------------------------------------------
 # Locate the main-process inspector target
 # --------------------------------------------------------------------------
-try {
-    $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/json/list" -TimeoutSec 5
-} catch {
-    Write-Err "No inspector on 127.0.0.1:$Port."
+# Claude 19.9903 moved the inspector from Node's default 9229 to 6665. With no
+# -Port, probe the known ports so one script serves both builds.
+$portsToTry = if ($Port -gt 0) { @($Port) } else { @(6665, 9229) }
+$targets = $null
+foreach ($candidate in $portsToTry) {
+    try {
+        $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$candidate/json/list" -TimeoutSec 5
+        $Port = $candidate
+        break
+    } catch { }
+}
+if (-not $targets) {
+    Write-Err "No inspector on 127.0.0.1 ($($portsToTry -join ', '))."
     Write-Info "Enable it once per app run: hamburger menu -> Developer -> Enable Main Process Debugger."
+    Write-Info "The menu label shows the port it opens."
     exit 1
 }
+Write-Info "Inspector found on port $Port."
 $wsUrl = ($targets | Select-Object -First 1).webSocketDebuggerUrl
 if (-not $wsUrl) { Write-Err "Inspector target has no webSocketDebuggerUrl."; exit 1 }
 

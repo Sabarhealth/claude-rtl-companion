@@ -266,13 +266,20 @@ function Set-ClaudeDevToolsEnv {
 # Electron's main-process inspector and inject into every webContents
 # programmatically -- no keystrokes, no focus stealing. See
 # scripts/cdp-inject.ps1 for the protocol details.
-$InspectorPort = 9229   # Node/main-process inspector (Developer menu)
+# Claude 19.9903 moved the main-process inspector from Node's default 9229 to
+# 6665, and now prints it in the menu label itself ("Enable Main Process
+# Debugger (localhost:6665)"). Probe the current port first, then the old one,
+# so one script serves both builds.
+$InspectorPorts = @(6665, 9229)
 
-function Test-InspectorPort {
-    try {
-        $null = Invoke-RestMethod -Uri "http://127.0.0.1:$InspectorPort/json/list" -TimeoutSec 3
-        return $true
-    } catch { return $false }
+function Find-InspectorPort {
+    foreach ($port in $InspectorPorts) {
+        try {
+            $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
+            return $port
+        } catch { }
+    }
+    return $null
 }
 
 
@@ -285,13 +292,14 @@ function Invoke-CdpInject {
     # touch focus, the keyboard layout, or any other window.
     $cdp = Join-Path $scriptDir 'scripts\cdp-inject.ps1'
     if (-not (Test-Path $cdp)) { Write-Warn "cdp-inject.ps1 not found."; return $false }
-    if (-not (Test-InspectorPort)) {
+    $port = Find-InspectorPort
+    if (-not $port) {
         Write-Warn "Main-process inspector is not open, so there is nothing to inject through."
         Write-Info "Enable it ONCE per Claude run:  hamburger menu -> Developer -> Enable Main Process Debugger"
         Write-Info "then press Ctrl+Alt+R. It stays open until Claude exits."
         return $false
     }
-    & $cdp -SnippetPath $SnippetPath -Port $InspectorPort
+    & $cdp -SnippetPath $SnippetPath -Port $port
     return ($LASTEXITCODE -eq 0)
 }
 
