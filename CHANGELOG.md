@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: every session start injects by itself (plugin 0.3.0)
+- `/rtl` was the only thing that ran the injector, so a session opened in its
+  own window came up LTR: the window is created long after any earlier `/rtl`,
+  and nothing re-ran for it.
+- `session.start` now runs the injector too, silently. A new window covers
+  itself as it opens, and the run also re-installs the
+  `web-contents-created` hook in case it is the first session of the app run.
+  It is idempotent, and with the inspector closed the injector exits at once
+  (a refused local connection, not a timeout), so the cost is a spawn.
+- `/rtl` stays, as the way to *see* what happened (it reports view and element
+  counts); the auto-run says nothing on success.
+- Fixed: the "inspector is closed" branch tested for `inspector is not open`,
+  which is the launcher's wording. `cdp-inject.ps1` prints
+  `No inspector on 127.0.0.1 (...)`, so `/rtl` never gave the friendly hint
+  and fell through to the raw-output branch. It now matches either wording.
+
 ### Fixed: the inspector port moved from 9229 to 6665 -- `-Mode Inject` could not connect at all
 - Claude 19.9903 opens the main-process inspector on **6665**, not Node's
   default 9229, and now prints it in the menu label itself: *Enable Main

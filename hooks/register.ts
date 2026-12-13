@@ -26,6 +26,36 @@ const ENABLE_HINT =
   'Open it once for this Claude run, then run /rtl again:\n' +
   '  hamburger menu -> Developer -> Enable Main Process Debugger'
 
+interface InjectorRun {
+  exitCode: number
+  stdout: string
+  stderr: string
+}
+
+/** Only the slice of the mod context the injector needs. */
+interface InjectorHost {
+  plugin: { root: string }
+  process: { run(argv: string[], opts: { timeoutMs: number }): Promise<InjectorRun> }
+}
+
+/** Run cdp-inject.ps1 against every live view. Shared by /rtl and session.start. */
+async function runInjector($: InjectorHost): Promise<InjectorRun> {
+  const root = $.plugin.root
+  return $.process.run(
+    [
+      'powershell',
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      `${root}/${INJECTOR}`,
+      '-SnippetPath',
+      `${root}/${SNIPPET}`,
+    ],
+    { timeoutMs: TIMEOUT_MS },
+  )
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -34,6 +64,21 @@ export const register: Register = on => {
     })
 
     const started = await next(e)
+
+    // Inject without being asked. The inspector is opened once per Claude run,
+    // but views keep arriving after that -- a session in its own window most of
+    // all, which is created long after any earlier /rtl and so came up LTR.
+    // Running the injector on every session start closes that gap: a new window
+    // covers itself as it opens, and the run also re-installs the
+    // 'web-contents-created' hook in case this is the first one of the app run.
+    // It is idempotent and silent -- when the inspector is closed the injector
+    // exits at once (a refused local connection, not a timeout), and /rtl stays
+    // the way to see what actually happened.
+    try {
+      await runInjector($)
+    } catch {
+      // Never let injection failure block a session from starting.
+    }
 
     // The practical workflow is DevTools + Ctrl+Enter on a SAVED copy of the
     // snippet, and that copy goes stale silently when the snippet changes --
@@ -61,20 +106,7 @@ export const register: Register = on => {
   })
 
   on('command.run', { command: 'rtl' }, async $ => {
-    const root = $.plugin.root
-    const { exitCode, stdout, stderr } = await $.process.run(
-      [
-        'powershell',
-        '-NoProfile',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-File',
-        `${root}/${INJECTOR}`,
-        '-SnippetPath',
-        `${root}/${SNIPPET}`,
-      ],
-      { timeoutMs: TIMEOUT_MS },
-    )
+    const { exitCode, stdout, stderr } = await runInjector($)
 
     const out = `${stdout}\n${stderr}`
 
@@ -91,11 +123,14 @@ export const register: Register = on => {
       return {
         text:
           `RTL applied to ${applied.length} view(s); ${tagged} elements tagged.\n` +
-          'Open a new chat later? Run /rtl again -- it is idempotent.',
+          'Views opened later cover themselves -- the run installs a hook, and ' +
+          'every new session re-runs this anyway.',
       }
     }
 
-    if (/inspector is not open/i.test(out)) {
+    // cdp-inject.ps1 says "No inspector on 127.0.0.1 (...)"; the launcher says
+    // "Main-process inspector is not open". Match what either one prints.
+    if (/No inspector on|inspector is not open/i.test(out)) {
       return { text: `The main-process inspector is closed, so nothing could be injected.\n${ENABLE_HINT}` }
     }
 
