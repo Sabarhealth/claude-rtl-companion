@@ -82,26 +82,28 @@ try {
 # effect, so EnableDevMode would report success while DevTools stayed off.
 # Resolve it at run time instead of hard-coding either location.
 function Resolve-ClaudeUserDataDir {
-    $pkg = Get-AppxPackage -Name 'Claude' -ErrorAction SilentlyContinue
-    $publisherId = if ($pkg) { ($pkg.PackageFamilyName -split '_')[-1] } else { $null }
+    # Cheap first: the folder itself. Get-AppxPackage loads the Appx module and
+    # costs the better part of a second, and it is only needed to pick between
+    # several Claude-Data folders (or to name one that does not exist yet).
+    $claudeData = Join-Path $env:LOCALAPPDATA 'Claude-Data'
+    $found = @(Get-ChildItem $claudeData -Directory -Filter 'claude_*' -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty FullName)
 
-    $candidates = @()
-    if ($publisherId) {
-        $candidates += Join-Path $env:LOCALAPPDATA "Claude-Data\claude_$publisherId"
+    if ($found.Count -ne 1) {
+        # None, or more than one install: let the installed package say which.
+        $pkg = Get-AppxPackage -Name 'Claude' -ErrorAction SilentlyContinue
+        if ($pkg) {
+            $publisherId = ($pkg.PackageFamilyName -split '_')[-1]
+            $found = @((Join-Path $claudeData "claude_$publisherId")) + $found
+        }
     }
-    # No package (or an unexpected family name): take whatever Claude-Data holds.
-    $candidates += Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Claude-Data') `
-        -Directory -Filter 'claude_*' -ErrorAction SilentlyContinue |
-        Select-Object -ExpandProperty FullName
-    $candidates += Join-Path $env:APPDATA 'Claude'
 
-    foreach ($dir in $candidates) {
-        if (Test-Path (Join-Path $dir 'config.json')) { return $dir }
-    }
-    # Nothing written yet: prefer the current layout so a first run lands right.
-    foreach ($dir in $candidates) {
-        if (Test-Path $dir) { return $dir }
-    }
+    $candidates = @($found) + @(Join-Path $env:APPDATA 'Claude')
+    $live = $candidates | Where-Object { Test-Path (Join-Path $_ 'config.json') } |
+        Select-Object -First 1
+    if ($live) { return $live }
+
+    # Nothing written yet: name the current layout so a first run lands right.
     return $candidates[0]
 }
 
@@ -266,21 +268,12 @@ function Set-ClaudeDevToolsEnv {
 # Electron's main-process inspector and inject into every webContents
 # programmatically -- no keystrokes, no focus stealing. See
 # scripts/cdp-inject.ps1 for the protocol details.
-# Claude 19.9903 moved the main-process inspector from Node's default 9229 to
-# 6665, and now prints it in the menu label itself ("Enable Main Process
-# Debugger (localhost:6665)"). Probe the current port first, then the old one,
-# so one script serves both builds.
-$InspectorPorts = @(6665, 9229)
-
-function Find-InspectorPort {
-    foreach ($port in $InspectorPorts) {
-        try {
-            $null = Invoke-RestMethod -Uri "http://127.0.0.1:$port/json/list" -TimeoutSec 3
-            return $port
-        } catch { }
-    }
-    return $null
-}
+# Port discovery lives in cdp-inject.ps1 alone. Claude 19.9903 moved the
+# inspector from Node's default 9229 to 6665, and keeping a second copy of the
+# port list here meant the next move would need two edits -- with a miss in
+# either file breaking only one entry point. The injector probes by itself when
+# called with no -Port, and prints its own "no inspector" message, so this
+# script just reads its exit code.
 
 
 function Invoke-CdpInject {
@@ -292,15 +285,14 @@ function Invoke-CdpInject {
     # touch focus, the keyboard layout, or any other window.
     $cdp = Join-Path $scriptDir 'scripts\cdp-inject.ps1'
     if (-not (Test-Path $cdp)) { Write-Warn "cdp-inject.ps1 not found."; return $false }
-    $port = Find-InspectorPort
-    if (-not $port) {
-        Write-Warn "Main-process inspector is not open, so there is nothing to inject through."
-        Write-Info "Enable it ONCE per Claude run:  hamburger menu -> Developer -> Enable Main Process Debugger"
-        Write-Info "then press Ctrl+Alt+R. It stays open until Claude exits."
+    & $cdp -SnippetPath $SnippetPath
+    if ($LASTEXITCODE -ne 0) {
+        # cdp-inject.ps1 has already said which ports it tried and how to open
+        # the inspector; add only what is specific to this launcher.
+        Write-Info "Once it is open, press Ctrl+Alt+R. It stays open until Claude exits."
         return $false
     }
-    & $cdp -SnippetPath $SnippetPath -Port $port
-    return ($LASTEXITCODE -eq 0)
+    return $true
 }
 
 function Update-RepoQuietly {
@@ -399,9 +391,9 @@ function Invoke-StatusMode {
         Write-Host "  $step.  Restart Claude (close + reopen)"; $step++
     }
     Write-Host "  $step.  In Claude: hamburger -> Developer -> Enable Main Process Debugger"; $step++
-    Write-Host "  $step.  .\claude-rtl.ps1 -Mode Inject"; $step++
+    Write-Host "  $step.  .\claude-rtl.ps1 -Mode Inject"
     Write-Host ""
-    Write-Host "  Step $($step - 1) covers every view open at the time AND installs a hook,"
+    Write-Host "  The Inject step covers every view open at the time AND installs a hook,"
     Write-Host "  so windows, chats and previews opened afterwards are injected by themselves."
     Write-Host "  The DevTools Console paste (-Mode CopySnippet) is only a fallback now."
 }

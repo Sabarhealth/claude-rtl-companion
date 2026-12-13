@@ -51,9 +51,29 @@ function Write-Err  { param($Msg) Write-Host "[cdp-inject] $Msg" -ForegroundColo
 # --------------------------------------------------------------------------
 # Claude 19.9903 moved the inspector from Node's default 9229 to 6665. With no
 # -Port, probe the known ports so one script serves both builds.
+#
+# Knock with a raw TCP connect before spending an HTTP request. Measured on
+# this machine: a closed loopback port costs 2202 ms through
+# Invoke-RestMethod but 356 ms through TcpClient, and the session-start
+# auto-run pays that for every closed port before it can give up.
+function Test-PortOpen {
+    param([int]$CandidatePort, [int]$TimeoutMs = 400)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $connect = $client.ConnectAsync('127.0.0.1', $CandidatePort)
+        if (-not $connect.Wait($TimeoutMs)) { return $false }
+        return (-not $connect.IsFaulted)
+    } catch {
+        return $false
+    } finally {
+        $client.Close()
+    }
+}
+
 $portsToTry = if ($Port -gt 0) { @($Port) } else { @(6665, 9229) }
 $targets = $null
 foreach ($candidate in $portsToTry) {
+    if (-not (Test-PortOpen $candidate)) { continue }
     try {
         $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$candidate/json/list" -TimeoutSec 5
         $Port = $candidate

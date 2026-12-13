@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: quality pass on the 19.9903 fixes
+- **The session-start auto-run no longer blocks, and the comment that said it
+  was free was wrong.** A closed loopback port is not refused instantly on
+  Windows: measured 2202 ms through `Invoke-RestMethod` and 356 ms through a
+  raw TCP connect. With both candidate ports closed -- the normal state, since
+  the inspector is opened by hand once per Claude run -- that was about five
+  seconds added to every session start. The port probe now knocks with
+  `TcpClient` before spending an HTTP request, and `session.start` fires the
+  injector without awaiting it, since nothing reads the result. A closed-port
+  run now costs ~1.2 s end to end, including PowerShell startup.
+- **Port discovery lives in one place.** `Find-InspectorPort` and the second
+  copy of the port list are gone from the launcher; `cdp-inject.ps1` probes by
+  itself when called with no `-Port`, and the launcher reads its exit code. The
+  next port move needs one edit, not two.
+- `Resolve-ClaudeUserDataDir` checks the `Claude-Data\claude_*` folder first and
+  calls `Get-AppxPackage` only when that is ambiguous (no match, or more than
+  one install), which is what the package is actually needed to settle. The
+  two-pass candidate loop collapsed into one.
+- Dropped the fragile `Step $($step - 1)` arithmetic in `Status`.
+
 ### Fixed: one dead view aborted the inspector socket and silently skipped every view after it
 This is the actual reason a session in its own window stayed LTR. Found by
 running the injector against a live 19.9903 and reading the per-view results.

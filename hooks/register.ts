@@ -71,14 +71,16 @@ export const register: Register = on => {
     // Running the injector on every session start closes that gap: a new window
     // covers itself as it opens, and the run also re-installs the
     // 'web-contents-created' hook in case this is the first one of the app run.
-    // It is idempotent and silent -- when the inspector is closed the injector
-    // exits at once (a refused local connection, not a timeout), and /rtl stays
-    // the way to see what actually happened.
-    try {
-      await runInjector($)
-    } catch {
-      // Never let injection failure block a session from starting.
-    }
+    // Not awaited. The injector is a PowerShell spawn, and when the inspector
+    // is closed -- the common case, since it is opened by hand once per Claude
+    // run -- it still has to knock on both candidate ports first. Measured on
+    // Windows, a closed loopback port is not refused instantly: ~2.2s through
+    // Invoke-RestMethod and ~0.35s through a raw TCP connect, so even after
+    // switching the probe to TCP this is a second of work that no one is
+    // waiting for. Nothing here reads the result, so let the session start.
+    void runInjector($).catch(() => {
+      // Never let injection failure surface as an unhandled rejection.
+    })
 
     // The practical workflow is DevTools + Ctrl+Enter on a SAVED copy of the
     // snippet, and that copy goes stale silently when the snippet changes --
