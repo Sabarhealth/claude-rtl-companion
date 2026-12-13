@@ -28,6 +28,10 @@
     DisableDevMode -- remove allowDevTools from config.json.
     CopySnippet    -- copy injection snippet to clipboard + show paste steps.
     PrintSnippet   -- print the snippet to stdout.
+    Watch          -- start a background watcher that injects the moment the
+                      main-process inspector is opened, so the Developer-menu
+                      click works whenever you get to it. LaunchLtr starts one
+                      by itself; use this if Claude was launched some other way.
     BuildExtension -- package the claude.ai Chrome extension into dist\*.zip.
 
 .EXAMPLE
@@ -46,7 +50,7 @@
 
 [CmdletBinding()]
 param(
-    [ValidateSet('Status','Setup','EnableDevMode','DisableDevMode','CopySnippet','PrintSnippet','LaunchLtr','InstallShortcut','Inject','BuildExtension')]
+    [ValidateSet('Status','Setup','EnableDevMode','DisableDevMode','CopySnippet','PrintSnippet','LaunchLtr','InstallShortcut','Inject','Watch','BuildExtension')]
     [string]$Mode = 'Status',
 
     # Backwards-compat: no-op. Prompts have been removed; the script always
@@ -58,7 +62,12 @@ param(
     [string]$SnippetPath,
 
     # Name of the saved DevTools snippet that LaunchLtr's auto-inject runs.
-    [string]$SnippetName = 'Claude-RTL'
+    [string]$SnippetName = 'Claude-RTL',
+
+    # How long -Mode Watch (and the watcher LaunchLtr starts) keeps looking for
+    # the main-process inspector. Long enough to cover opening the Developer
+    # menu whenever you get to it, short enough not to outlive the app session.
+    [int]$WatchSeconds = 900
 )
 
 $ErrorActionPreference = 'Stop'
@@ -295,6 +304,65 @@ function Invoke-CdpInject {
     return $true
 }
 
+# ----------------------------------------------------------------------------
+# Inspector watcher
+#
+# The one manual step left is the Developer-menu click, once per Claude run.
+# Everything after it is automatic -- but only if something is there to notice
+# it happened. A single injection attempt at launch or at session start loses
+# the race whenever the click comes LATER: the attempt ran, found no inspector,
+# and gave up. The watcher removes that ordering constraint, so the click works
+# whenever you get to it.
+#
+# The waiting itself lives in cdp-inject.ps1 (-Wait), which already owns port
+# discovery; this only starts and supervises one background copy of it.
+# ----------------------------------------------------------------------------
+function Get-RunningWatchers {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*cdp-inject.ps1*-Wait*' }
+}
+
+function Start-InspectorWatcher {
+    param([int]$Seconds = 900)
+
+    $existing = @(Get-RunningWatchers)
+    if ($existing.Count -gt 0) {
+        Write-Info "A watcher is already running (PID $($existing[0].ProcessId)); not starting another."
+        return $true
+    }
+
+    $cdp = Join-Path $scriptDir 'scripts\cdp-inject.ps1'
+    if (-not (Test-Path $cdp)) { Write-Warn "cdp-inject.ps1 not found; cannot watch."; return $false }
+
+    # Hidden, so log where it can be read afterwards. Start-Process needs two
+    # distinct files for the two streams.
+    $outLog = Join-Path $env:TEMP 'claude-rtl-watch.log'
+    $errLog = Join-Path $env:TEMP 'claude-rtl-watch.err.log'
+    $watchArgs = @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $cdp,
+        '-SnippetPath', $SnippetPath, '-Wait', $Seconds
+    )
+    try {
+        $null = Start-Process powershell -ArgumentList $watchArgs -WindowStyle Hidden `
+            -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+    } catch {
+        Write-Warn "Could not start the watcher: $($_.Exception.Message)"
+        return $false
+    }
+    Write-Ok "Watching for the inspector for up to $Seconds s -- open the Developer menu whenever you like."
+    Write-Info "Watcher log: $outLog"
+    return $true
+}
+
+function Invoke-WatchMode {
+    $running = @(Get-RunningClaudeMainProcesses)
+    if ($running.Count -eq 0) {
+        Write-Err "Claude is not running. Launch it first (Claude-RTL.cmd), then start the watcher."
+        exit 1
+    }
+    if (-not (Start-InspectorWatcher -Seconds $WatchSeconds)) { exit 1 }
+}
+
 function Update-RepoQuietly {
     # Self-update: fast-forward pull of this repo so every install runs the
     # latest launcher + snippet without anyone remembering to git pull.
@@ -516,6 +584,9 @@ function Invoke-LaunchLtrMode {
                 # lock would ignore flags on a second launch anyway.)
                 Write-Info "Claude is already running with LTR flags (PID $($running[0].ProcessId)); focusing it."
                 Start-Process explorer.exe $info.AppUmi
+                # Clicking the launcher on a running instance is also a fine
+                # moment to start watching: the inspector may not be open yet.
+                [void](Start-InspectorWatcher -Seconds $WatchSeconds)
                 return
             }
             # Running WITHOUT the flags -- the classic post-Store-update
@@ -562,11 +633,14 @@ function Invoke-LaunchLtrMode {
         Start-Process -FilePath $info.Exe -ArgumentList '--lang=en-US', '--force-ui-direction=ltr'
         Write-Ok "Launched. Window controls should now be on the RIGHT (unmirrored)."
 
-        # Wait for the app window, then inject if a channel is available.
-        $dl = (Get-Date).AddSeconds(60)
-        while ((Get-Date) -lt $dl -and -not (Find-ClaudeMainTitle)) { Start-Sleep -Milliseconds 700 }
-        Start-Sleep -Seconds 4   # let the session view finish loading
-        [void](Invoke-CdpInject)
+        # Don't try to inject once and give up: the inspector is never open on
+        # a fresh launch, so that attempt always failed and the user had to
+        # come back and run Inject by hand after clicking the Developer menu.
+        # Hand it to the watcher instead -- it tries immediately, then keeps
+        # looking, so the click lands whenever it happens. No window wait is
+        # needed either: the watcher is driven by the inspector appearing, not
+        # by the window.
+        [void](Start-InspectorWatcher -Seconds $WatchSeconds)
     } finally {
         try { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null } catch {}
     }
@@ -750,5 +824,6 @@ switch ($Mode) {
     'LaunchLtr'      { Invoke-LaunchLtrMode }
     'InstallShortcut' { Invoke-InstallShortcutMode }
     'Inject'         { Invoke-InjectMode }
+    'Watch'          { Invoke-WatchMode }
     'BuildExtension' { Invoke-BuildExtensionMode }
 }

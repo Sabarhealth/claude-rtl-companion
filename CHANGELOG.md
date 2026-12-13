@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: `-Mode Watch` -- the Developer-menu click is now the only manual step
+- Everything after that click was already automatic, but only if something was
+  there to notice it. A one-shot injection attempt wins only when the click
+  already happened: `LaunchLtr` injected right after launching, when the
+  inspector is never open yet, and the session-start auto-run fires when the
+  session opens, which may be long before the click. Both lost the race, and
+  the user had to come back and run `Inject` by hand.
+- The waiting lives in `cdp-inject.ps1 -Wait <seconds>`, which already owns
+  port discovery -- no second port list, no parallel loop in the launcher. It
+  tries once, then knocks over TCP every `-WatchIntervalSeconds` (2) until the
+  inspector appears, Claude exits (exit 2), or the deadline passes (exit 1).
+- `claude-rtl.ps1 -Mode Watch` starts one hidden copy and supervises it:
+  `Get-RunningWatchers` refuses to start a second, and the hidden process logs
+  to `%TEMP%\claude-rtl-watch.log`. `-WatchSeconds` defaults to 900.
+- `LaunchLtr` now hands off to the watcher instead of injecting once. The
+  60-second "wait for the app window" loop and the 4-second settle went with
+  it: the watcher keys off the inspector appearing, not off the window.
+  A watcher also starts when the launcher is clicked on an already-running
+  instance.
+- Verified on 19.9903.1, all three paths: inspector already open -> injected 7
+  views and exited, no stderr; inspector closed -> waited the full window, gave
+  up cleanly with exit 1 (which also proves the Claude-alive check stays true
+  rather than bailing with exit 2); second start -> refused and named the
+  running watcher's PID, with no stray processes left behind.
+
 ### Changed: quality pass on the 19.9903 fixes
 - **The session-start auto-run no longer blocks, and the comment that said it
   was free was wrong.** A closed loopback port is not refused instantly on

@@ -22,6 +22,11 @@
 .PARAMETER Port
     Inspector port. Omit it to probe the known ports (6665, then 9229).
 
+.PARAMETER Wait
+    Seconds to keep watching for the inspector to appear before giving up.
+    0 (default) tries once. Exit codes: 0 injected, 1 no inspector,
+    2 Claude exited while waiting.
+
 .PARAMETER ListOnly
     Only list the app's webContents (id, type, url) and exit.
 #>
@@ -30,6 +35,13 @@ param(
     [string]$SnippetPath,
     [int]$Port = 0,
     [switch]$ListOnly,
+
+    # Seconds to keep watching for the inspector before giving up. 0 (the
+    # default) means one attempt. Used by the launcher's background watcher so
+    # the Developer-menu click works whenever it happens, not only before the
+    # first session opens.
+    [int]$Wait = 0,
+    [int]$WatchIntervalSeconds = 2,
 
     # Evaluate an arbitrary expression in the MAIN process and print the
     # result. Debugging aid for probing Electron APIs across versions.
@@ -71,21 +83,58 @@ function Test-PortOpen {
 }
 
 $portsToTry = if ($Port -gt 0) { @($Port) } else { @(6665, 9229) }
-$targets = $null
-foreach ($candidate in $portsToTry) {
-    if (-not (Test-PortOpen $candidate)) { continue }
-    try {
-        $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$candidate/json/list" -TimeoutSec 5
-        $Port = $candidate
-        break
-    } catch { }
+
+function Find-InspectorTargets {
+    foreach ($candidate in $portsToTry) {
+        if (-not (Test-PortOpen $candidate)) { continue }
+        try {
+            $found = Invoke-RestMethod -Uri "http://127.0.0.1:$candidate/json/list" -TimeoutSec 5
+            if ($found) { return [PSCustomObject]@{ Port = $candidate; Targets = $found } }
+        } catch { }
+    }
+    return $null
 }
-if (-not $targets) {
+
+# Is Claude Desktop itself still up? The MSIX path is what distinguishes it
+# from the Claude Code CLI, which is also called claude.exe.
+function Test-ClaudeRunning {
+    $procs = @(Get-Process -Name claude -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like '*WindowsApps\Claude_*\app\claude.exe' })
+    return ($procs.Count -gt 0)
+}
+
+$hit = Find-InspectorTargets
+
+# -Wait: sit and watch for the inspector instead of giving up.
+#
+# The inspector is opened by hand, once per Claude run, and everything after
+# that is automatic -- but only if something is there to notice. Injecting at
+# session start alone loses the race whenever the menu item is clicked AFTER
+# the session is already open: the run happened, found nothing, and gave up.
+# Watching closes that ordering gap, so the click works whenever it happens.
+# It is still only a local TCP knock on a loop; no input is synthesized.
+if (-not $hit -and $Wait -gt 0) {
+    Write-Info "Waiting up to $Wait s for the inspector (hamburger -> Developer -> Enable Main Process Debugger)."
+    $deadline = (Get-Date).AddSeconds($Wait)
+    while (-not $hit -and (Get-Date) -lt $deadline) {
+        if (-not (Test-ClaudeRunning)) {
+            Write-Info "Claude is no longer running; stopping the watch."
+            exit 2
+        }
+        Start-Sleep -Seconds $WatchIntervalSeconds
+        $hit = Find-InspectorTargets
+    }
+    if (-not $hit) { Write-Info "Gave up after $Wait s; the inspector was never opened." }
+}
+
+if (-not $hit) {
     Write-Err "No inspector on 127.0.0.1 ($($portsToTry -join ', '))."
     Write-Info "Enable it once per app run: hamburger menu -> Developer -> Enable Main Process Debugger."
     Write-Info "The menu label shows the port it opens."
     exit 1
 }
+$Port = $hit.Port
+$targets = $hit.Targets
 Write-Info "Inspector found on port $Port."
 $wsUrl = ($targets | Select-Object -First 1).webSocketDebuggerUrl
 if (-not $wsUrl) { Write-Err "Inspector target has no webSocketDebuggerUrl."; exit 1 }
