@@ -9,8 +9,9 @@ feature -- not any kind of binary or `app.asar` patching.
 פתרון לתצוגת RTL בעברית ב-Claude Desktop בלי לגעת בקבצי האפליקציה.
 משתמש בפיצ'ר רשמי של Claude בשם Developer Mode (כותב `allowDevTools=true`
 לקובץ הגדרות משתמש) ובמנגנון ה-Main Process Debugger שהאפליקציה מספקת.
-אחרי הגדרה חד-פעמית, בכל הפעלת Claude מפעילים את ה-debugger מהתפריט
-ולוחצים Ctrl+Alt+R. אין הקלדות או הקלקות מסונתזות.
+אחרי הגדרה חד-פעמית, הפעולה היחידה שנשארת היא להפעיל את ה-debugger
+מהתפריט פעם אחת בכל הרצה של האפליקציה. כל השאר קורה לבד.
+אין הקלדות או הקלקות מסונתזות.
 לגרסת הדפדפן של claude.ai יש תוסף לכרום ולאדג' עם אותם חוקים,
 והוא פועל אוטומטית בכל טעינת דף. ההתקנה מוסברת בהמשך.
 אין שינוי קוד אפליקציה, אין שבירה של חתימת MSIX, אין persistence שמסומן
@@ -136,7 +137,9 @@ taskbar -- it is the app icon from now on) and **"Claude RTL Inject"**
 (global hotkey `Ctrl+Alt+R`).
 
 **Daily use:** launch Claude via the pinned "Claude (LTR)" icon (that is
-what gives you the unmirrored window), then apply the snippet once per run
+what gives you the unmirrored window; skip it if your Windows display
+language is not Hebrew or Arabic -- there is no ghost pane to work around),
+then apply the snippet once per run
 -- see *Per-session workflow* below for the two ways to do it.
 
 ## Upgrading from an older install (pre-launcher era)
@@ -159,10 +162,10 @@ env var. To move to the current flow:
    ```
 
 That's the whole upgrade. You get: an unmirrored window (no ghost
-preview-pane on Hebrew/Arabic Windows), `Ctrl+Alt+R` to apply RTL to
-every view at once -- including every window, chat, incognito chat and
-preview pane opened *afterwards*, which a main-process hook injects on
-its own -- and silent self-updates (the launcher git-pulls this repo on
+preview-pane on Hebrew/Arabic Windows), RTL applied to every view at once
+-- including every window, chat, incognito chat and preview pane opened
+*afterwards*, which a main-process hook injects on its own, with no
+keystroke or command needed -- and silent self-updates (the launcher git-pulls this repo on
 every launch/inject).
 
 Note: the DevTools snippet named `Claude-RTL` is only used by the manual
@@ -258,10 +261,9 @@ carry a rename, so reinstall it once:
 /reload-plugins
 ```
 
-The first session after the reinstall shows the "snippet is on your
-clipboard" notice once more, because the plugin's saved state is kept per
-plugin name. Nothing else changes: the launcher, the DevTools snippet and
-the browser extension keep their names.
+Nothing else changes: the launcher, the snippet and the browser extension
+keep their names, and the plugin keeps no state that a reinstall would have
+to rebuild.
 
 ## Browser extension for claude.ai (Chrome / Edge)
 
@@ -315,73 +317,71 @@ extensions -- only option C works on that machine.
 
 ## Per-session workflow
 
-The injected CSS lives in the renderer process. When Claude is closed
-the page is gone, and the next launch needs the snippet run again.
-**There is no way to avoid this without modifying `app.asar`** -- and
-that's exactly what we're not doing. Option A is the shortest safe
-re-run.
+The injected CSS lives in the renderer process. When Claude closes, the page
+is gone, and the next run needs the snippet applied again. **There is no way
+around that without modifying `app.asar`** -- which is exactly what this tool
+does not do.
 
-### Option A -- DevTools on the session view (recommended, fewest clicks)
+**The whole flow is one click, once per Claude run:**
 
-Claude Desktop is several separate web documents: a shell (the title bar
-chrome) plus a `WebContentsView` per Claude Code session and per preview
-pane. **Which document DevTools attaches to matters**: the snippet only
-affects the chat if DevTools is attached to the *session* view.
+> hamburger menu -> Developer -> **Enable Main Process Debugger**
 
-The reliable way to get that, verified on 1.34493:
+Nothing else. No shortcut to launch from, no command to run, no keystroke to
+remember. What happens around that click:
 
-1. **Click inside the chat** (not the toolbar) so the session view has focus.
-2. Switch to an English keyboard layout (`Win+Space`) -- under a Hebrew
-   layout `Ctrl+Alt` is swallowed as AltGr.
-3. Press **`Ctrl+Alt+I`**.
+- **Every Claude Code session start runs the injector** -- so a new window, a
+  new chat or an incognito view covers itself as it opens.
+- **If the inspector is closed, you are told.** A toast names the click, so a
+  forgotten step shows up as a message instead of as broken Hebrew.
+- **A watcher starts at the same time** and injects the moment you click,
+  however much later that is -- the click is never "too late".
+- **The run installs a `web-contents-created` hook**, so views created after
+  it cover themselves inside the app, with no further process.
 
-Check the window title: it must read
-`Developer Tools - https://claude.ai/epitaxy/local_...`. If it reads
-`file:///...app.asar/...` you got the shell -- close it, click in the chat,
-and try again. (Opening DevTools from the hamburger menu *always* gives you
-the shell, because clicking the hamburger moves focus there.)
+You can also apply it on demand with `/rtl` in Claude Code, or
+`-Mode Inject` from a terminal, but in normal use neither is needed.
 
-Then, with the `Claude-RTL` snippet open in **Sources -> Snippets**, press
-**`Ctrl+Enter`** to run it. Leave that DevTools window open: for the rest of
-the session, re-applying is just `Ctrl+Enter`.
+### Why the click cannot be removed
 
-**Keeping the snippet up to date.** The saved DevTools copy is not updated
-automatically -- doing that would require typing into the editor for you,
-which this tool no longer does. Instead, every launch/inject prints the
-snippet version and tells you when it changed:
+Every route was checked against 19.9903 and each is shut deliberately:
 
-```
-[claude-rtl] Snippet updated: v19 -> v20
-[claude-rtl] Your saved DevTools snippet is now out of date. To refresh it (once):
-[claude-rtl]   DevTools -> Sources -> Snippets -> Claude-RTL -> click the editor -> Ctrl+A, Ctrl+V, Ctrl+S
-```
+| Route | Why not |
+| --- | --- |
+| Another inspector opener in the app | None. No `inspector.open` elsewhere, no `_debugProcess`, no `--inspect` handler; `NODE_OPTIONS` is only read to *detect* debugging. |
+| A debugging switch on the command line | The app refuses to start when one is present, unless a signed token is supplied. |
+| `process._debugProcess(pid)` from outside | Node's documented Windows mechanism; fails with `OpenFileMappingW ENOENT`. MSIX gives the app a package identity, so its named objects are not reachable from an unpackaged process. |
+| A keyboard accelerator on the menu item | The item's own definition carries none, while dozens of other items in the app do. |
+| The tray menu | Carries Show App, Quick Entry and similar; no Developer items. |
+| UI Automation (the screen-reader route) | Claude's window exposes only the three window-chrome buttons. The renderer's content is not in the accessibility tree, so the hamburger cannot be found -- and the native popup menu does not exist until it is opened. |
+| Our own Chromium extension | The loader verifies the manifest `key` against the store id, requires a byte-identical manifest and `_metadata/verified_contents.json`, checks every file hash, and refuses extra files and symlinks. |
+| A supported inject hook | None. Every `insertCSS`/`registerPreloadScript` uses an app-bundled path; there is no user stylesheet, user script or user preload. `developer_settings.json` accepts only `allowDevTools`. |
+| Claude's own RTL support | 19.9903 ships a `page-rtl` Tailwind variant, but no CSS selects on it and no switch turns it on -- and containers carry an explicit `dir="ltr"`, which beats any inherited direction. |
 
-The new version is already on your clipboard at that point, so refreshing is
-three keystrokes -- and only when the snippet actually changed.
+Synthetic input (keystrokes or clicks sent to the menu) is **not** a fallback
+here: an earlier version did that and leaked input into other applications.
+No code in this repo synthesizes input, and none should.
 
-### Option A2 -- main-process inspector (covers every view at once)
+Note also that the Developer menu is gated on the `workspace.developerModeEnabled`
+policy. If a managed workspace sets it to false the menu disappears, and there
+is no alternative.
 
-Useful when you have several sessions or preview panes open and want them
-all fixed in one go, without hunting for the right DevTools window:
+### Fallback -- DevTools on one view
 
-1. Hamburger menu -> Developer -> **Enable Main Process Debugger**
-   (stays on until Claude exits).
-2. Press **`Ctrl+Alt+R`** -- safe from any window; injects the shell, every
-   session and every preview pane, always straight from
-   `scripts/inject-snippet.js` (so it is never out of date).
+Only needed when the Developer menu is unavailable. DevTools attaches to one
+document, so the snippet reaches the chat only if it attached to the *session*
+view: click inside the chat first (not the toolbar), switch to an English
+keyboard layout (`Win+Space` -- under a Hebrew layout `Ctrl+Alt` is swallowed
+as AltGr), then press `Ctrl+Alt+I`. The window title must read
+`Developer Tools - https://claude.ai/epitaxy/local_...`; `file:///...app.asar/...`
+means you got the shell instead. Paste the snippet
+(`-Mode CopySnippet` puts it on the clipboard) into the Console and press Enter.
 
-### Option B -- DevTools Snippets, manual trigger (3 keystrokes per session)
-
-Same one-time setup as Option A steps 1-3. Per-session: in DevTools,
-press **`Ctrl+P`**, type `!Claude-RTL`, press `Enter`.
-
-### Option C -- Manual paste each session
-
-Run `.\claude-rtl.ps1 -Mode CopySnippet` whenever you launch Claude,
-then `Ctrl+V` and `Enter` in the DevTools Console.
-
-`Claude-RTL.cmd` in the repo root is a double-clickable wrapper for the
-Option A launch path (it delegates to `-Mode LaunchLtr`).
+**A saved DevTools snippet is not worth keeping.** It was never updatable for
+you -- that would mean typing into the editor -- so it could only go stale, and
+the launcher used to take over your clipboard on every run to help you
+re-paste it. Both are gone: the injector and the hook read
+`inject-snippet.js` directly, so there is nothing to keep in sync. Delete the
+saved copy.
 
 ## Modes
 

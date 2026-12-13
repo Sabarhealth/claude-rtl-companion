@@ -15,45 +15,39 @@ import type { Register } from 'claude-code'
  */
 
 const INJECTOR = 'scripts/cdp-inject.ps1'
+const LAUNCHER = 'claude-rtl.ps1'
 const SNIPPET = 'scripts/inject-snippet.js'
 const TIMEOUT_MS = 120_000
 
-/** Across sessions: the snippet version the user was last told about. */
-const VERSION_KEY = 'claude-rtl:snippet-version'
-
 /** The inspector is opened by the user once per Claude run; say so plainly. */
 const ENABLE_HINT =
-  'Open it once for this Claude run, then run /rtl again:\n' +
-  '  hamburger menu -> Developer -> Enable Main Process Debugger'
+  'Open it once for this Claude run:\n' +
+  '  hamburger menu -> Developer -> Enable Main Process Debugger\n' +
+  'The fix applies by itself the moment you do -- nothing to re-run.'
 
-interface InjectorRun {
+interface PwshRun {
   exitCode: number
   stdout: string
   stderr: string
 }
 
-/** Only the slice of the mod context the injector needs. */
-interface InjectorHost {
+/** Only the slice of the mod context these helpers need. */
+interface PwshHost {
   plugin: { root: string }
-  process: { run(argv: string[], opts: { timeoutMs: number }): Promise<InjectorRun> }
+  process: { run(argv: string[], opts: { timeoutMs: number }): Promise<PwshRun> }
 }
 
-/** Run cdp-inject.ps1 against every live view. Shared by /rtl and session.start. */
-async function runInjector($: InjectorHost): Promise<InjectorRun> {
-  const root = $.plugin.root
+/** Run one of this plugin's PowerShell entry points. */
+async function runPwsh($: PwshHost, file: string, args: string[] = []): Promise<PwshRun> {
   return $.process.run(
-    [
-      'powershell',
-      '-NoProfile',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      `${root}/${INJECTOR}`,
-      '-SnippetPath',
-      `${root}/${SNIPPET}`,
-    ],
+    ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', `${$.plugin.root}/${file}`, ...args],
     { timeoutMs: TIMEOUT_MS },
   )
+}
+
+/** Inject into every live view. Shared by /rtl and session.start. */
+async function runInjector($: PwshHost): Promise<PwshRun> {
+  return runPwsh($, INJECTOR, ['-SnippetPath', `${$.plugin.root}/${SNIPPET}`])
 }
 
 export const register: Register = on => {
@@ -77,32 +71,39 @@ export const register: Register = on => {
     // Windows, a closed loopback port is not refused instantly: ~2.2s through
     // Invoke-RestMethod and ~0.35s through a raw TCP connect, so even after
     // switching the probe to TCP this is a second of work that no one is
-    // waiting for. Nothing here reads the result, so let the session start.
-    void runInjector($).catch(() => {
-      // Never let injection failure surface as an unhandled rejection.
-    })
+    // waiting for. Nothing here blocks on it, so let the session start.
+    void runInjector($)
+      .then(async ({ stdout, stderr }) => {
+        if (!/No inspector on|inspector is not open/i.test(`${stdout}\n${stderr}`)) return
 
-    // The practical workflow is DevTools + Ctrl+Enter on a SAVED copy of the
-    // snippet, and that copy goes stale silently when the snippet changes --
-    // which is the one real friction left. Nothing may type into DevTools for
-    // the user (that is what leaked input into other apps), so instead: notice
-    // the change, put the new snippet on the clipboard, and say so once.
-    try {
-      const source = await $.fs.read(`${$.plugin.root}/${SNIPPET}`)
-      const version = /snippet \((v\d+)\)/.exec(source)?.[1]
+        // The Developer-menu click cannot be automated -- every route is shut
+        // on purpose (see README) -- so the remaining cost is not the click
+        // itself but having to REMEMBER it: Hebrew simply came up broken, with
+        // nothing to say why. Start the watcher, so the click lands whenever it
+        // happens, and point at it once.
+        //
+        // Once, because Start-InspectorWatcher refuses a second watcher while
+        // one is alive: its single-instance guard is also the toast's guard, so
+        // opening ten sessions before clicking still says this one time.
+        const { stdout: watch } = await runPwsh($, LAUNCHER, ['-Mode', 'Watch'])
+        if (/Watching for the inspector/.test(watch)) {
+          $.ui.toast(
+            'Hebrew/RTL needs one click for this Claude run: hamburger menu -> ' +
+              'Developer -> Enable Main Process Debugger. It applies by itself the moment you do.',
+          )
+        }
+      })
+      .catch(() => {
+        // Never let injection failure surface as an unhandled rejection.
+      })
 
-      if (version && (await $.store.get(VERSION_KEY)) !== version) {
-        const { isCopied } = await $.ui.copy({ text: source })
-        $.ui.toast(
-          isCopied
-            ? `RTL snippet ${version} is on your clipboard - paste it over the saved DevTools snippet (Ctrl+A, Ctrl+V, Ctrl+S).`
-            : `RTL snippet ${version} is available; run /rtl, or re-copy it with the launcher.`,
-        )
-        await $.store.set(VERSION_KEY, version)
-      }
-    } catch {
-      // A missing or unreadable snippet must never block the session start.
-    }
+    // What used to live here: a version watcher that copied a changed snippet
+    // to the clipboard so the user could paste it over a snippet SAVED by hand
+    // in DevTools. That workflow is gone -- the injector and the
+    // 'web-contents-created' hook both read the file directly, so a saved copy
+    // is dead weight that can only go stale. Taking over the clipboard to
+    // maintain it was the last piece of this mod that asked anything of the
+    // user. (-Mode CopySnippet still copies it on request.)
 
     return started
   })

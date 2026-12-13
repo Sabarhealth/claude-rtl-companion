@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed: the one manual step is now the ONLY step, and it announces itself
+- The Developer-menu click cannot be removed. Every remaining route was tested
+  against 19.9903 and each is shut on purpose: `process._debugProcess(pid)`,
+  Node's documented Windows mechanism, fails with `OpenFileMappingW ENOENT`
+  (MSIX gives the app a package identity, so its named objects are out of reach
+  of an unpackaged process); the menu item carries no accelerator while dozens
+  of other items do; the tray menu has no Developer entries; and UI Automation
+  -- the screen-reader route, which needs no synthetic input -- sees only the
+  three window-chrome buttons, because the renderer's content is not in the
+  accessibility tree. The full table is in the README.
+- So the cost was never the click itself but having to REMEMBER it: Hebrew just
+  came up broken with nothing to say why. Now, when a session starts and the
+  inspector is closed, the mod starts the watcher and raises one toast naming
+  the click. Deduped by the watcher's own single-instance guard, so ten
+  sessions before clicking still say it once.
+- **Removed the clipboard takeover.** `LaunchLtr` and `Inject` both ran
+  `Copy-SnippetToClipboard` on every invocation, so launching Claude silently
+  discarded whatever you had copied -- all to maintain a DevTools snippet saved
+  by hand. `Show-SnippetFreshness` and the mod's version watcher served the
+  same retired workflow and are gone with it. Nothing reads a saved copy any
+  more: the injector and the hook read `inject-snippet.js` directly.
+  `-Mode CopySnippet` still copies on request.
+- Rewrote "Per-session workflow", which recommended the wrong route (DevTools
+  on a single view) and still documented the removed `Ctrl+Alt+R` hotkey as the
+  per-session trigger. It now states the single flow, what happens around the
+  click, why the click cannot be removed, and keeps the DevTools route only as
+  a fallback for when the Developer menu is unavailable.
+
 ### Documented: how an update actually reaches another machine
 - Auto-update is now on for this marketplace locally, which is what had kept
   the installed plugin on an old commit (v19) while the repo was at v21. The
