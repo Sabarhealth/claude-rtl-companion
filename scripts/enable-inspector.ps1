@@ -82,11 +82,26 @@ try {
 
 $UIA = [System.Windows.Automation.AutomationElement]
 
-# Window titles arrive wrapped in bidi isolates on a Hebrew/Arabic Windows, so
-# 'Claude' never compares equal until they are stripped.
+# Window titles and menu labels arrive wrapped in bidi marks on a Hebrew or
+# Arabic Windows, so nothing compares equal until they are stripped.
+#
+# Built from code points rather than from literal characters on purpose. A .ps1
+# that holds real U+200E bytes is read through the ANSI code page by Windows
+# PowerShell 5.1 -- 1255 on a Hebrew machine -- which turns a character class
+# of them into mangled bytes whose range swallows ordinary letters. It ate
+# every "i": the menu label came back as "Enable Man Process Debugger" and no
+# name ever matched. Keep this source pure ASCII.
+$BIDI_CODES = @(0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+                0x2066, 0x2067, 0x2068, 0x2069)
+
 function Remove-BidiMarks {
     param([string]$Text)
-    return ($Text -replace '[‎‏‪-‮]', '')
+    if (-not $Text) { return '' }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $Text.ToCharArray()) {
+        if ($BIDI_CODES -notcontains [int]$ch) { [void]$sb.Append($ch) }
+    }
+    return $sb.ToString()
 }
 
 function Find-ByName {
@@ -104,6 +119,23 @@ function Expand-Element {
         Write-Info "Could not open $What : $($_.Exception.Message)"
         return $false
     }
+}
+
+# Chromium does not build the renderer's accessibility tree until a UI
+# Automation client asks for it, and a freshly opened submenu lands in that
+# tree a beat after it is drawn. Fixed sleeps got this wrong: 700 ms was enough
+# once the tree was warm from an earlier probe and not enough on a cold one, so
+# the walk found the Developer menu and then reported its contents missing.
+# Poll instead.
+function Wait-ForElement {
+    param([ScriptBlock]$Find, [int]$TimeoutMs = 4000)
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        $found = & $Find
+        if ($found) { return $found }
+        Start-Sleep -Milliseconds 150
+    }
+    return $null
 }
 
 $claudePids = @(Get-Process -Name claude -ErrorAction SilentlyContinue |
@@ -130,9 +162,8 @@ if (-not $menuButton) { Write-Info "The Menu button is not exposed; cannot open 
 
 try {
     if (-not (Expand-Element $menuButton 'the menu')) { exit 1 }
-    Start-Sleep -Milliseconds 700
 
-    $developer = Find-ByName $main 'Developer'
+    $developer = Wait-ForElement { Find-ByName $main 'Developer' }
     if (-not $developer) {
         # Gated on the workspace.developerModeEnabled policy: a managed
         # workspace can remove the submenu outright, and then nothing here or
@@ -141,17 +172,17 @@ try {
         exit 1
     }
     if (-not (Expand-Element $developer 'the Developer submenu')) { exit 1 }
-    Start-Sleep -Milliseconds 700
 
     # Match on the prefix: the full label ends in "(localhost:6665)", and the
     # port has moved once already.
-    $checkboxes = $main.FindAll(
-        [System.Windows.Automation.TreeScope]::Descendants,
-        (New-Object System.Windows.Automation.PropertyCondition(
-            $UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox)))
-    $item = $checkboxes |
-        Where-Object { (Remove-BidiMarks $_.Current.Name).StartsWith($ITEM_PREFIX) } |
-        Select-Object -First 1
+    $item = Wait-ForElement {
+        $main.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            (New-Object System.Windows.Automation.PropertyCondition(
+                $UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox))) |
+            Where-Object { (Remove-BidiMarks $_.Current.Name).StartsWith($ITEM_PREFIX) } |
+            Select-Object -First 1
+    }
 
     if (-not $item) { Write-Info "The debugger item is not in the Developer menu."; exit 1 }
 

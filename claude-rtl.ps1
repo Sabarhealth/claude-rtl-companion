@@ -438,12 +438,17 @@ function Invoke-StatusMode {
         Write-Host "  $step.  .\claude-rtl.ps1 -Mode EnableDevMode"; $step++
         Write-Host "  $step.  Restart Claude (close + reopen)"; $step++
     }
-    Write-Host "  $step.  In Claude: hamburger -> Developer -> Enable Main Process Debugger"; $step++
     Write-Host "  $step.  .\claude-rtl.ps1 -Mode Inject"
     Write-Host ""
-    Write-Host "  The Inject step covers every view open at the time AND installs a hook,"
-    Write-Host "  so windows, chats and previews opened afterwards are injected by themselves."
-    Write-Host "  The DevTools Console paste (-Mode CopySnippet) is only a fallback now."
+    Write-Host "  Inject opens the main-process debugger itself, through Claude's own menu"
+    Write-Host "  (Windows UI Automation -- no synthetic input; see enable-inspector.ps1),"
+    Write-Host "  so there is nothing to click. It covers every view open at the time AND"
+    Write-Host "  installs a hook, so windows, chats and previews opened afterwards are"
+    Write-Host "  injected by themselves. In normal use every Claude Code session start"
+    Write-Host "  does all of this on its own."
+    Write-Host ""
+    Write-Host "  If the walk cannot run (developer mode off by policy, main window closed),"
+    Write-Host "  enable it by hand: hamburger -> Developer -> Enable Main Process Debugger."
 }
 
 function Invoke-EnableDevModeMode {
@@ -663,8 +668,18 @@ namespace ClaudeRtl {
 # still uses the EXACT (marked) title string.
 function Strip-BidiMarks([string]$s) {
     if ($null -eq $s) { return '' }
-    # LRM/RLM, LRE..RLO+PDF, LRI..PDI (the .NET regex engine parses \uXXXX)
-    return ($s -replace '[‎‏‪-‮⁦-⁩]', '')
+    # Built from code points, never from literal characters: a .ps1 holding
+    # real U+200E bytes is read through the ANSI code page by Windows
+    # PowerShell 5.1 (1255 on a Hebrew machine), which turns a character class
+    # of them into mangled bytes whose range swallows ordinary letters -- it
+    # ate every "i". Keep this source pure ASCII.
+    $codes = @(0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
+               0x2066, 0x2067, 0x2068, 0x2069)
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($ch in $s.ToCharArray()) {
+        if ($codes -notcontains [int]$ch) { [void]$sb.Append($ch) }
+    }
+    return $sb.ToString()
 }
 
 function Find-ClaudeMainTitle {

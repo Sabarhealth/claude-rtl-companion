@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: a bidi-stripping regex that deleted every "i" (PS 5.1 + ANSI code page)
+- `Strip-BidiMarks` in `claude-rtl.ps1` and `Remove-BidiMarks` in
+  `enable-inspector.ps1` matched a character class written as literal
+  U+200E/U+200F/U+202A-U+202E characters. Windows PowerShell 5.1 reads a .ps1
+  with no BOM through the ANSI code page -- 1255 on a Hebrew machine -- so each
+  three-byte UTF-8 mark became three mangled characters, and the resulting
+  ranges swallowed ordinary letters. Every "i" was dropped:
+  `Enable Main Process Debugger` came back as `Enable Man Process Debugger`,
+  `Record Rendering Trace (rolling)` as `Record Renderng Trace (rollng)`, and
+  no menu label ever matched.
+- This is why the first end-to-end run of the UI Automation walk reported "the
+  debugger item is not in the Developer menu" while an interactive probe found
+  it: the tool's inline PowerShell converted the escapes to real characters
+  before the shell saw them, so the same source behaved differently in a file.
+  It also silently broke window-title matching in the launcher.
+- Both now filter by code point with no regex and no literal non-ASCII, and
+  cover the isolates (U+2066-U+2069) as well. Keep these sources pure ASCII.
+- Also replaced the walk's fixed `Start-Sleep` waits with polling: Chromium
+  builds the renderer's accessibility tree only once a UI Automation client
+  asks, so a freshly opened submenu lands in it a beat later and 700 ms was
+  enough on a warm tree, not on a cold one.
+- Verified end to end with the inspector off: the injector opened it by itself
+  and injected 9 views, exit 0. Re-run with it open: the walk is skipped.
+- `-Mode Status` no longer tells you to click the menu item; it says Inject
+  handles it, and names the manual path only as the fallback.
+
 ### Added: the Developer-menu click is automated -- there is no daily step left
 - `scripts/enable-inspector.ps1` opens the main-process inspector by walking
   Claude's own menu through **Windows UI Automation**: the `Menu` button and
