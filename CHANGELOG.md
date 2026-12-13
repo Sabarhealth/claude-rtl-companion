@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: Claude 19.9903 moved its user-data folder -- `EnableDevMode` was writing to a dead path
+- Claude 19.9903 (2026-11-23) moved the whole user-data folder from
+  `%APPDATA%\Claude` to `%LOCALAPPDATA%\Claude-Data\claude_<publisherId>`,
+  leaving a zero-byte `.user-data-left.<publisherId>` marker behind. The
+  launcher had `%APPDATA%\Claude\config.json` hard-coded, so every write
+  still *succeeded* -- into a folder the app no longer reads. `EnableDevMode`
+  would have reported success while DevTools stayed off, and `Status` read
+  a stale file.
+- `Resolve-ClaudeUserDataDir` now finds the folder at run time: the MSIX
+  package's publisher id first, then whatever `Claude-Data` actually holds,
+  then the old roaming path -- preferring a folder that has a `config.json`,
+  so both layouts work and a first run lands in the current one.
+- This machine kept working only because the migration carried the old
+  `allowDevTools: true` across. A reset, or any new machine, would have
+  failed silently.
+- `Status`'s "Next steps" was still the pre-injector recipe (copy snippet ->
+  paste in Console). It now points at *Enable Main Process Debugger* ->
+  `-Mode Inject`, and says the paste is a fallback.
+
+### Verified unchanged on Claude 19.9903.1 (MSIX, from 6.28899.2)
+- The injection route is intact: *Enable Main Process Debugger* still ships
+  in the Developer menu, and the main-process inspector still reaches every
+  view.
+- The debugging-switch guard is still in place, with the blocklist
+  `remote-debugging-port`, `remote-debugging-pipe`,
+  `ignore-certificate-errors`, `host-resolver-rules`, `host-rules`,
+  `disable-web-security`, `log-net...`.
+- `developer_settings.json` still accepts exactly one key, `allowDevTools`.
+- `Get-AppxPackage`/`Get-ClaudeExeInfo` already handled the MSIX layout, so
+  the exe path and the AppsFolder launch needed no change. The stale Squirrel
+  stub at `%LOCALAPPDATA%\AnthropicClaude\claude.exe` (6.28899.2) is still on
+  disk -- do not launch Claude through it.
+
 ### Added: future views are injected automatically (main-process hook)
 - Injecting the views that exist at the moment of a run covered only that
   moment. Claude opens a new `WebContentsView` constantly -- a session in

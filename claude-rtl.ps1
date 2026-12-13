@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     Uses Claude Desktop's own officially-shipped "Enable Developer Mode" feature
-    (which writes allowDevTools=true to %APPDATA%\Claude\config.json) so that
+    (which writes allowDevTools=true to Claude's config.json) so that
     Ctrl+Alt+I opens DevTools, then helps you paste a CSS-injection snippet into
     the Console.
 
@@ -73,7 +73,40 @@ try {
         -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') mode=$Mode" -ErrorAction SilentlyContinue
 } catch {}
 
-$ConfigPath = Join-Path $env:APPDATA 'Claude\config.json'
+# Where Claude keeps config.json and developer_settings.json.
+#
+# Claude 19.9903 (2026-11-23) moved the whole user-data folder out of the
+# roaming profile and into %LOCALAPPDATA%\Claude-Data\claude_<publisherId>,
+# leaving a zero-byte ".user-data-left.<publisherId>" marker behind in the
+# old one. Writing to the old path still "succeeds" -- it just has no
+# effect, so EnableDevMode would report success while DevTools stayed off.
+# Resolve it at run time instead of hard-coding either location.
+function Resolve-ClaudeUserDataDir {
+    $pkg = Get-AppxPackage -Name 'Claude' -ErrorAction SilentlyContinue
+    $publisherId = if ($pkg) { ($pkg.PackageFamilyName -split '_')[-1] } else { $null }
+
+    $candidates = @()
+    if ($publisherId) {
+        $candidates += Join-Path $env:LOCALAPPDATA "Claude-Data\claude_$publisherId"
+    }
+    # No package (or an unexpected family name): take whatever Claude-Data holds.
+    $candidates += Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Claude-Data') `
+        -Directory -Filter 'claude_*' -ErrorAction SilentlyContinue |
+        Select-Object -ExpandProperty FullName
+    $candidates += Join-Path $env:APPDATA 'Claude'
+
+    foreach ($dir in $candidates) {
+        if (Test-Path (Join-Path $dir 'config.json')) { return $dir }
+    }
+    # Nothing written yet: prefer the current layout so a first run lands right.
+    foreach ($dir in $candidates) {
+        if (Test-Path $dir) { return $dir }
+    }
+    return $candidates[0]
+}
+
+$UserDataDir = Resolve-ClaudeUserDataDir
+$ConfigPath  = Join-Path $UserDataDir 'config.json'
 
 # ============================================================================
 # Logging helpers
@@ -95,7 +128,7 @@ function Get-ClaudeDesktopInfo {
         PackageFamilyName = $pkg.PackageFamilyName
         InstallLocation   = $pkg.InstallLocation
         Version           = $pkg.Version
-        UserDataDir       = Join-Path $env:APPDATA 'Claude'
+        UserDataDir       = $UserDataDir
         ConfigPath        = $ConfigPath
     }
 }
@@ -352,17 +385,17 @@ function Invoke-StatusMode {
 
     Write-Host ""
     Write-Info "Next steps:"
+    $step = 1
     if ($dt.AllowDevTools -ne $true) {
-        Write-Host "  1.  .\claude-rtl.ps1 -Mode EnableDevMode"
-        Write-Host "  2.  Restart Claude (close + reopen)"
-        Write-Host "  3.  In Claude window: press Ctrl+Alt+I"
-        Write-Host "  4.  .\claude-rtl.ps1 -Mode CopySnippet"
-        Write-Host "  5.  In DevTools Console: Ctrl+V then Enter"
-    } else {
-        Write-Host "  1.  Open Claude (if not open) and press Ctrl+Alt+I"
-        Write-Host "  2.  .\claude-rtl.ps1 -Mode CopySnippet"
-        Write-Host "  3.  In DevTools Console: Ctrl+V then Enter"
+        Write-Host "  $step.  .\claude-rtl.ps1 -Mode EnableDevMode"; $step++
+        Write-Host "  $step.  Restart Claude (close + reopen)"; $step++
     }
+    Write-Host "  $step.  In Claude: hamburger -> Developer -> Enable Main Process Debugger"; $step++
+    Write-Host "  $step.  .\claude-rtl.ps1 -Mode Inject"; $step++
+    Write-Host ""
+    Write-Host "  Step $($step - 1) covers every view open at the time AND installs a hook,"
+    Write-Host "  so windows, chats and previews opened afterwards are injected by themselves."
+    Write-Host "  The DevTools Console paste (-Mode CopySnippet) is only a fallback now."
 }
 
 function Invoke-EnableDevModeMode {

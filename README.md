@@ -19,8 +19,10 @@ feature -- not any kind of binary or `app.asar` patching.
 ## What this is, and what it isn't
 
 **Is:** A small PowerShell script + CSS/JS snippet that:
-1. Sets `allowDevTools: true` in `%APPDATA%\Claude\config.json` -- the same
-   key Claude's own *Enable Developer Mode* menu item writes.
+1. Sets `allowDevTools: true` in Claude's own `config.json` -- the same key
+   Claude's own *Enable Developer Mode* menu item writes. The folder is
+   resolved at run time, never hard-coded (see *Where Claude keeps its
+   settings* below).
 2. Injects a CSS/`dir`-tagging snippet into every Claude view through
    Electron's main-process inspector -- the channel behind Claude's own
    *Enable Main Process Debugger* menu item.
@@ -91,10 +93,26 @@ DevTools snippet from it, so updates propagate with zero manual steps.
 .\claude-rtl.ps1 -Mode Setup
 ```
 
-Writes `allowDevTools: true` into `%APPDATA%\Claude\config.json` and
+Writes `allowDevTools: true` into Claude's `config.json` and
 `developer_settings.json` (timestamped backup first), clears the legacy
 `CLAUDE_DEV_TOOLS` variable (it force-opened DevTools on every launch),
 and copies the current snippet to your clipboard.
+
+#### Where Claude keeps its settings
+
+Claude 19.9903 (November 2026) moved its whole user-data folder out of the
+roaming profile:
+
+| Build | Folder |
+| --- | --- |
+| 19.9903 and newer | `%LOCALAPPDATA%\Claude-Data\claude_<publisherId>` |
+| older | `%APPDATA%\Claude` |
+
+It leaves a zero-byte `.user-data-left.<publisherId>` marker behind in the
+old folder. The script resolves the live folder on every run (package
+publisher id first, then whatever `Claude-Data` holds, then the old path),
+so it never writes to the dead one -- which would have reported success
+while DevTools stayed off.
 
 **2. Save the snippet in DevTools** (optional -- only for the manual
 Console fallback):

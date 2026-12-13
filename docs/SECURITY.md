@@ -30,8 +30,12 @@ paste a CSS-only snippet into the resulting DevTools Console.
 | `C:\Program Files\WindowsApps\Claude_*\` | path discovery only (`Get-AppxPackage`) | **no** | Read-only metadata. No file inside is opened for write. |
 | `app.asar`, `app.asar.unpacked` | **no** at runtime | **no** | The Electron bundle is not opened. (We documented its public string content while designing the tool, but the script does not parse or read the asar in operation.) |
 | MSIX signature / `AppxManifest.xml` | no | **no** | Signature is preserved verbatim. |
-| `%APPDATA%\Claude\config.json` | yes | yes -- one key (`allowDevTools`) | The same key Claude's own *Enable Developer Mode* menu writes. We back the file up before every write. |
-| `%APPDATA%\Claude\` (anything else) | no | **no** | We touch no other file in the profile. |
+| `<user-data>\config.json` | yes | yes -- one key (`allowDevTools`) | The same key Claude's own *Enable Developer Mode* menu writes. We back the file up before every write. |
+| `<user-data>\` (anything else) | no | **no** | We touch no other file in the profile. |
+
+`<user-data>` is Claude's own user-data folder, resolved at run time, never
+hard-coded: `%LOCALAPPDATA%\Claude-Data\claude_<publisherId>` on 19.9903 and
+newer, `%APPDATA%\Claude` on older builds.
 | Registry | no | **no** | No registry keys are created or modified. |
 | Scheduled Tasks / Services / Startup | no | **no** | No autostart artefact. |
 | Network | none | none | Nothing is sent or received over the network. No port is opened. |
