@@ -7,6 +7,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: one dead view aborted the inspector socket and silently skipped every view after it
+This is the actual reason a session in its own window stayed LTR. Found by
+running the injector against a live 19.9903 and reading the per-view results.
+
+- **A webContents with no renderer (`getOSProcessId() === 0`) cannot be
+  evaluated in -- the attempt tears down the main-process inspector
+  connection itself.** The run then failed for every view still to come:
+  `[7] failed: the remote side closed the WebSocket`, then `[2] ... invalid
+  state ('Aborted')` for the chat session, the preview pane and the shell.
+  Only 2 of 9 views were injected, and *which* 2 depended on iteration order,
+  so it looked intermittent. Verified twice: evaluating in view 1 (also pid 0)
+  aborts the socket on its own.
+- The enumeration now reports `pid` and skips `pid <= 0`. Confirmed that the
+  shell view costs nothing: on 19.9903 the real UI lives in the session
+  renderer, and the shell reports pid 0 with no content to tag.
+- **`about:blank` is no longer skipped.** A session opened in its own window
+  keeps `about:blank` as its frame URL while its title is already the session
+  name -- so the old "skip about:blank" rule skipped exactly the windows that
+  were reported as not picking the snippet up. Those two views tagged **74 and
+  88 elements** on the first run after the change.
+- The socket is rebuilt and the loop continues if a view aborts it anyway, so
+  one bad view costs that view and nothing else.
+- Result on a live app: **8 views injected, up from 2.** A quality probe on a
+  separate session window: style present, 51 elements tagged `dir="rtl"`, and
+  exactly one Hebrew leaf still LTR -- the document `<title>`, not rendered.
+
+### Added: snippet v21 -- 19.9903's question and tool cards
+- Read off a live view: `epitaxy-question-card` and
+  `epitaxy-tool-card-in-flow` ship alongside `epitaxy-approval-card`. Both are
+  now in `CLAUDE_CARD_SELECTOR`.
+- `epitaxy-branch-row` and `epitaxy-user-turn` were not present in that view.
+  Kept anyway -- absence from one view is not proof of removal, and an
+  unmatched selector costs nothing.
+
+### Checked and rejected: using Claude's own RTL mode instead of tagging
+- 19.9903 ships a `page-rtl` Tailwind variant, so the web UI has some native
+  RTL support. Switching it on would be better than tagging -- so it was
+  tested, not assumed.
+- It is off: `<html>` carries no `dir`, `lang=en-US`, and no element matches
+  `.page-rtl`/`[data-page-rtl]`. No CSS rule in the page selects on it either,
+  so the variant has no active styles to turn on.
+- Setting `<html dir="rtl">` (and adding `.page-rtl`) was measured
+  synchronously and restored in the same task, so nothing was painted and the
+  view ended as found. The probe element's computed direction stayed `ltr`:
+  Claude pins `dir="ltr"` on containers, which is exactly why the snippet has
+  to re-tag instead of relying on inheritance from the root.
+- Note the trap even if it could be switched on: an RTL *UI locale* is what
+  causes the duplicated preview pane (`-Mode LaunchLtr` exists to avoid it),
+  upstream closed as NOT_PLANNED.
+
 ### Added: every session start injects by itself (plugin 0.3.0)
 - `/rtl` was the only thing that ran the injector, so a session opened in its
   own window came up LTR: the window is created long after any earlier `/rtl`,

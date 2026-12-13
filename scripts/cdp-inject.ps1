@@ -73,9 +73,32 @@ if (-not $wsUrl) { Write-Err "Inspector target has no webSocketDebuggerUrl."; ex
 # --------------------------------------------------------------------------
 # Minimal CDP client over WebSocket
 # --------------------------------------------------------------------------
-$ws = New-Object System.Net.WebSockets.ClientWebSocket
 $cts = New-Object System.Threading.CancellationTokenSource
-$null = $ws.ConnectAsync([Uri]$wsUrl, $cts.Token).GetAwaiter().GetResult()
+
+function Connect-Cdp {
+    $socket = New-Object System.Net.WebSockets.ClientWebSocket
+    $null = $socket.ConnectAsync([Uri]$wsUrl, $cts.Token).GetAwaiter().GetResult()
+    return $socket
+}
+
+# Evaluating in a webContents that has no renderer behind it tears down the
+# main-process inspector connection itself. We filter those out below, but the
+# socket is cheap to rebuild and one bad view must not cost us the rest of the
+# run -- before 7b7ef38 a single such view aborted the socket and every view
+# after it in the iteration order was skipped, the chat session included.
+function Restore-Cdp {
+    if ($script:ws -and $script:ws.State -eq [System.Net.WebSockets.WebSocketState]::Open) { return $true }
+    try { if ($script:ws) { $script:ws.Dispose() } } catch { }
+    try {
+        $script:ws = Connect-Cdp
+        return $true
+    } catch {
+        Write-Err "Could not reopen the inspector connection: $($_.Exception.Message)"
+        return $false
+    }
+}
+
+$script:ws = Connect-Cdp
 
 $script:cdpId = 0
 function Invoke-Cdp {
@@ -94,7 +117,7 @@ function Invoke-Cdp {
 
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($msg)
     $seg = New-Object System.ArraySegment[byte] -ArgumentList @(,$bytes)
-    $null = $ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
+    $null = $script:ws.SendAsync($seg, [System.Net.WebSockets.WebSocketMessageType]::Text, $true, $cts.Token).GetAwaiter().GetResult()
 
     # Read until we see our id (inspector also emits unsolicited events).
     $deadline = (Get-Date).AddSeconds(30)
@@ -103,7 +126,7 @@ function Invoke-Cdp {
         do {
             $buf = New-Object byte[] 65536
             $rseg = New-Object System.ArraySegment[byte] -ArgumentList @(,$buf)
-            $res = $ws.ReceiveAsync($rseg, $cts.Token).GetAwaiter().GetResult()
+            $res = $script:ws.ReceiveAsync($rseg, $cts.Token).GetAwaiter().GetResult()
             [void]$sb.Append([System.Text.Encoding]::UTF8.GetString($buf, 0, $res.Count))
         } while (-not $res.EndOfMessage)
 
@@ -134,15 +157,25 @@ try {
     # ---------------------------------------------------------------------
     # Enumerate webContents
     # ---------------------------------------------------------------------
+    # getOSProcessId() is the one that matters: a webContents with no renderer
+    # behind it reports 0, and evaluating in it kills the inspector connection.
+    # The title is what identifies a session window, whose own frame is
+    # about:blank until the session is shown.
     $listExpr = @"
 JSON.stringify($req.webContents.getAllWebContents().map(w => ({
   id: w.id, type: w.getType(), url: (w.getURL()||'').slice(0, 120),
-  destroyed: w.isDestroyed()
+  title: (w.getTitle()||'').slice(0, 40),
+  pid: w.getOSProcessId(), destroyed: w.isDestroyed()
 })))
 "@
     $list = (Invoke-Cdp $listExpr) | ConvertFrom-Json
     Write-Info "webContents found: $($list.Count)"
-    foreach ($wc in $list) { Write-Host ("  [{0}] {1,-10} {2}" -f $wc.id, $wc.type, $wc.url) }
+    foreach ($wc in $list) {
+        # No ternary: these scripts run under Windows PowerShell 5.1.
+        $label = $wc.url
+        if (-not $label) { $label = $wc.title }
+        Write-Host ("  [{0}] {1,-10} pid={2,-6} {3}" -f $wc.id, $wc.type, $wc.pid, $label)
+    }
 
     if ($ListOnly) { exit 0 }
 
@@ -221,11 +254,22 @@ JSON.stringify($req.webContents.getAllWebContents().map(w => ({
         Write-Info "Views open right now are still injected below; new ones will need another run."
     }
 
-    # Only real content views: skip devtools, about:blank and data: shims.
+    # Views worth evaluating in.
+    #
+    # pid 0 is the filter that matters: such a webContents has no renderer
+    # process behind it, and evaluating in it aborts the inspector connection
+    # -- which used to take every view after it in the iteration order down
+    # with it, the chat session included.
+    #
+    # about:blank is NOT skipped any more. A session opened in its own window
+    # keeps about:blank as its frame URL until the session is shown (its title
+    # is already the session name), so skipping it skipped exactly the windows
+    # that were reported as not picking the snippet up. Injecting a genuinely
+    # blank frame is harmless: the snippet tags nothing and leaves an observer
+    # that catches the content when it arrives.
     $targetsToInject = $list | Where-Object {
-        -not $_.destroyed -and $_.type -ne 'remote' -and
-        $_.url -notlike 'devtools://*' -and $_.url -ne 'about:blank' -and
-        $_.url -notlike 'data:*'
+        -not $_.destroyed -and $_.type -ne 'remote' -and $_.pid -gt 0 -and
+        $_.url -notlike 'devtools://*' -and $_.url -notlike 'data:*'
     }
     $okCount = 0
     foreach ($wc in $targetsToInject) {
@@ -272,10 +316,13 @@ JSON.stringify($req.webContents.getAllWebContents().map(w => ({
             }
         } catch {
             Write-Info ("  [{0}] failed: {1}" -f $wc.id, $_.Exception.Message)
+            # A view that takes the socket down with it must cost us that view
+            # and nothing else: reopen and carry on with the remaining ones.
+            if (-not (Restore-Cdp)) { break }
         }
     }
     Write-Ok "Injected into $okCount view(s)."
 } finally {
-    try { $null = $ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'done', $cts.Token).GetAwaiter().GetResult() } catch {}
-    $ws.Dispose()
+    try { $null = $script:ws.CloseAsync([System.Net.WebSockets.WebSocketCloseStatus]::NormalClosure, 'done', $cts.Token).GetAwaiter().GetResult() } catch {}
+    $script:ws.Dispose()
 }

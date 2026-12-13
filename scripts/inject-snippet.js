@@ -1,5 +1,5 @@
 ﻿// =============================================================================
-// Claude RTL Companion -- DevTools console snippet (v20)
+// Claude RTL Companion -- DevTools console snippet (v21)
 // =============================================================================
 // v20: covers the Hebrew text leaves the semantic tag set cannot reach -- the
 // sidebar session titles, truncated labels and chips that render as a bare
@@ -171,8 +171,15 @@ pre *, code *, .code-block__code *, [class*="code-block"] *, [class*="CodeBlock"
   // the outer container with dir="rtl" when it contains Hebrew; flex/grid
   // layouts inside reorder naturally based on inherited direction.
   // .epitaxy-user-turn is the user's own message bubble (plain-div text).
+  // Claude's own card classes. The first three date from the 6.x UI;
+  // question-card and tool-card-in-flow were read off a live 19.9903 view,
+  // where they appear in the shipped class set alongside approval-card.
+  // branch-row and user-turn were NOT seen there -- kept because their absence
+  // from one view is not proof of removal, and an unmatched selector costs
+  // nothing.
   const CLAUDE_CARD_SELECTOR =
-    '.epitaxy-approval-card, .epitaxy-branch-row, .epitaxy-user-turn';
+    '.epitaxy-approval-card, .epitaxy-branch-row, .epitaxy-user-turn, ' +
+    '.epitaxy-question-card, .epitaxy-tool-card-in-flow';
 
   // Editable surface selector: covers textarea, generic contenteditable,
   // and rich-text editor frameworks (Lexical, ProseMirror, Tiptap, Quill,
@@ -448,5 +455,5 @@ pre *, code *, .code-block__code *, [class*="code-block"] *, [class*="CodeBlock"
     return 'removed';
   };
 
-  return 'Claude RTL v20 applied (' + initialTagged + ' elements tagged; sidebar titles, truncated labels and <bdi> now covered). Run claudeRtlRemove() to undo.';
+  return 'Claude RTL v21 applied (' + initialTagged + ' elements tagged; 19.9903 question and tool cards now covered). Run claudeRtlRemove() to undo.';
 })();
