@@ -43,6 +43,12 @@ param(
     [int]$Wait = 0,
     [int]$WatchIntervalSeconds = 2,
 
+    # Do not try to open the inspector via Claude's own menu (see
+    # enable-inspector.ps1) -- just report that it is closed. The walk opens
+    # that menu on screen for about a second and can take focus off the
+    # composer, so there is a way to say no to it.
+    [switch]$NoAutoEnable,
+
     # Evaluate an arbitrary expression in the MAIN process and print the
     # result. Debugging aid for probing Electron APIs across versions.
     # Use -EvalFile for multi-line expressions (avoids shell quoting).
@@ -103,19 +109,41 @@ function Test-ClaudeRunning {
     return ($procs.Count -gt 0)
 }
 
+# Open the inspector ourselves rather than asking for the menu click. The
+# walk is in enable-inspector.ps1 and is bounded: it is a no-op when the
+# inspector is already open, and it opens Claude's own menu for about a second
+# when it is not, so the tries are capped rather than run on every poll.
+$autoEnableTries = 0
+$MAX_AUTO_ENABLE = 3
+
+function Invoke-AutoEnable {
+    if ($NoAutoEnable) { return $false }
+    if ($script:autoEnableTries -ge $MAX_AUTO_ENABLE) { return $false }
+    $script:autoEnableTries++
+    $enabler = Join-Path $PSScriptRoot 'enable-inspector.ps1'
+    if (-not (Test-Path $enabler)) { return $false }
+    & $enabler -Port $portsToTry[0]
+    return ($LASTEXITCODE -eq 0)
+}
+
 $hit = Find-InspectorTargets
+
+if (-not $hit) {
+    if (Invoke-AutoEnable) { $hit = Find-InspectorTargets }
+}
 
 # -Wait: sit and watch for the inspector instead of giving up.
 #
-# The inspector is opened by hand, once per Claude run, and everything after
-# that is automatic -- but only if something is there to notice. Injecting at
-# session start alone loses the race whenever the menu item is clicked AFTER
-# the session is already open: the run happened, found nothing, and gave up.
-# Watching closes that ordering gap, so the click works whenever it happens.
-# It is still only a local TCP knock on a loop; no input is synthesized.
+# Two things can still leave it closed: the automated walk failing (a managed
+# workspace with developer mode off, say), and the main window not existing
+# yet -- the launcher starts this watcher right after launching Claude, when
+# there is nothing to open a menu on. So the loop retries the walk a couple of
+# times as the app comes up, and otherwise waits for a human click, which it
+# then picks up whenever it happens. No input is synthesized either way.
 if (-not $hit -and $Wait -gt 0) {
     Write-Info "Waiting up to $Wait s for the inspector (hamburger -> Developer -> Enable Main Process Debugger)."
     $deadline = (Get-Date).AddSeconds($Wait)
+    $nextAutoEnable = (Get-Date).AddSeconds(15)
     while (-not $hit -and (Get-Date) -lt $deadline) {
         if (-not (Test-ClaudeRunning)) {
             Write-Info "Claude is no longer running; stopping the watch."
@@ -123,6 +151,10 @@ if (-not $hit -and $Wait -gt 0) {
         }
         Start-Sleep -Seconds $WatchIntervalSeconds
         $hit = Find-InspectorTargets
+        if (-not $hit -and (Get-Date) -ge $nextAutoEnable) {
+            $nextAutoEnable = (Get-Date).AddSeconds(15)
+            if (Invoke-AutoEnable) { $hit = Find-InspectorTargets }
+        }
     }
     if (-not $hit) { Write-Info "Gave up after $Wait s; the inspector was never opened." }
 }

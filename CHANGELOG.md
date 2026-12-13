@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added: the Developer-menu click is automated -- there is no daily step left
+- `scripts/enable-inspector.ps1` opens the main-process inspector by walking
+  Claude's own menu through **Windows UI Automation**: the `Menu` button and
+  the `Developer` item both expose ExpandCollapse, and the
+  `Enable Main Process Debugger` item exposes Toggle with a readable state.
+  Verified on 19.9903 that toggling drives the real inspector, not just a
+  checkbox: port 6665 went OPEN -> closed -> OPEN across two toggles.
+- **Not synthetic input.** Nothing is posted to the keyboard or mouse queue;
+  each element's own automation provider is called, addressed by element. The
+  earlier `SendKeys` approach that leaked keystrokes into other applications
+  stays deleted, and nothing in this repo synthesizes input.
+- Wired into `cdp-inject.ps1` at one point, so `/rtl`, `-Mode Inject`, the
+  session-start run and the watcher all benefit. Tries are capped at three and
+  the walk is skipped entirely while the inspector is open, because it opens
+  Claude's menu on screen for about a second and can take focus off the
+  composer. `-NoAutoEnable` turns it off. The watcher retries it as the app
+  comes up, since the launcher starts a watcher before the main window exists.
+- The toast and the manual click are now the fallback, not the path.
+
+### Fixed: a wrong conclusion in this repo's own documentation
+- The previous entry claimed UI Automation could not reach the menu, because a
+  probe found only the three window-chrome buttons. That probe used
+  `MainWindowHandle`, which on a multi-window Claude returns a **session**
+  window -- and a session window genuinely has no `Menu` button. Enumerating
+  the process's top-level windows and picking the one titled `Claude` finds the
+  menu, 335 buttons and the Developer submenu. Chromium also does not build the
+  renderer's accessibility tree until a UI Automation client asks for it, so
+  the first look understates what is there.
+- Also corrected: `WS_EX_LAYOUTRTL` is absent on Claude's window even on a
+  Hebrew Windows, so it is useless as a mirroring test -- Chromium does not use
+  that flag. The window controls' own x coordinates are the test, and they put
+  the buttons at the LEFT edge here: the window IS mirrored, and the ghost
+  preview pane that `LaunchLtr` works around can still occur.
+
 ### Changed: the one manual step is now the ONLY step, and it announces itself
 - The Developer-menu click cannot be removed. Every remaining route was tested
   against 19.9903 and each is shut on purpose: `process._debugProcess(pid)`,

@@ -9,9 +9,9 @@ feature -- not any kind of binary or `app.asar` patching.
 פתרון לתצוגת RTL בעברית ב-Claude Desktop בלי לגעת בקבצי האפליקציה.
 משתמש בפיצ'ר רשמי של Claude בשם Developer Mode (כותב `allowDevTools=true`
 לקובץ הגדרות משתמש) ובמנגנון ה-Main Process Debugger שהאפליקציה מספקת.
-אחרי הגדרה חד-פעמית, הפעולה היחידה שנשארת היא להפעיל את ה-debugger
-מהתפריט פעם אחת בכל הרצה של האפליקציה. כל השאר קורה לבד.
-אין הקלדות או הקלקות מסונתזות.
+אחרי הגדרה חד-פעמית אין פעולה יומית: פותחים את Claude וזהו.
+ההזרקה מדליקה את ה-debugger בעצמה, דרך ממשק הנגישות של Windows
+(אותו מנגנון שקוראי מסך משתמשים בו). אין הקלדות או הקלקות מסונתזות.
 לגרסת הדפדפן של claude.ai יש תוסף לכרום ולאדג' עם אותם חוקים,
 והוא פועל אוטומטית בכל טעינת דף. ההתקנה מוסברת בהמשך.
 אין שינוי קוד אפליקציה, אין שבירה של חתימת MSIX, אין persistence שמסומן
@@ -322,28 +322,54 @@ is gone, and the next run needs the snippet applied again. **There is no way
 around that without modifying `app.asar`** -- which is exactly what this tool
 does not do.
 
-**The whole flow is one click, once per Claude run:**
+**The flow is: open Claude. That is the whole flow.**
 
-> hamburger menu -> Developer -> **Enable Main Process Debugger**
+- **Every Claude Code session start runs the injector**, so a new window, a new
+  chat or an incognito view covers itself as it opens.
+- **If the inspector is closed, the injector opens it** through Claude's own
+  menu (`scripts/enable-inspector.ps1`, below) -- no click needed.
+- **If that fails**, a watcher keeps looking and a toast names the one click,
+  so a step you have to take shows up as a message rather than as broken
+  Hebrew. The watcher injects the moment you click, however much later.
+- **The run installs a `web-contents-created` hook**, so views created after it
+  cover themselves inside the app, with no further process.
 
-Nothing else. No shortcut to launch from, no command to run, no keystroke to
-remember. What happens around that click:
+### Opening the inspector without the click
 
-- **Every Claude Code session start runs the injector** -- so a new window, a
-  new chat or an incognito view covers itself as it opens.
-- **If the inspector is closed, you are told.** A toast names the click, so a
-  forgotten step shows up as a message instead of as broken Hebrew.
-- **A watcher starts at the same time** and injects the moment you click,
-  however much later that is -- the click is never "too late".
-- **The run installs a `web-contents-created` hook**, so views created after
-  it cover themselves inside the app, with no further process.
+`scripts/enable-inspector.ps1` walks Claude's menu through **Windows UI
+Automation** -- the interface screen readers use. The app exposes its `Menu`
+button (ExpandCollapse), the `Developer` item (ExpandCollapse) and the
+`Enable Main Process Debugger` item (Toggle, with a readable state), so the
+script opens the menu, reads the state and flips the item. Verified on
+19.9903: toggling drives the real inspector (port open -> closed -> open).
+
+**This is not synthetic input.** Nothing is posted to the keyboard or mouse
+queue; each element's own automation provider is called, addressed by element.
+That distinction matters here: an earlier version of this tool drove the menu
+with `SendKeys` and leaked keystrokes into other applications. Nothing in this
+repo synthesizes input, and this does not change that.
+
+Two costs, both real:
+
+- The menu opens and closes on screen for about a second, and can take focus
+  off the composer. So the walk runs **only when the inspector is closed**
+  (once per Claude run) and is capped at three tries. Pass `-NoAutoEnable` to
+  `cdp-inject.ps1` to turn it off and go back to clicking by hand.
+- Querying UI Automation makes Electron switch on Chromium's accessibility
+  tree, which then stays on for the life of the process and is not free.
+
+It also still depends on the Developer menu existing -- see the
+`workspace.developerModeEnabled` note below. The script says so plainly and
+exits 1 when the submenu is absent, which puts you back on the manual path
+only if the menu is there at all.
 
 You can also apply it on demand with `/rtl` in Claude Code, or
 `-Mode Inject` from a terminal, but in normal use neither is needed.
 
-### Why the click cannot be removed
+### The other routes, and why they are closed
 
-Every route was checked against 19.9903 and each is shut deliberately:
+The UI Automation walk above is the one that works. Everything else was
+checked against 19.9903 and is shut:
 
 | Route | Why not |
 | --- | --- |
@@ -352,14 +378,16 @@ Every route was checked against 19.9903 and each is shut deliberately:
 | `process._debugProcess(pid)` from outside | Node's documented Windows mechanism; fails with `OpenFileMappingW ENOENT`. MSIX gives the app a package identity, so its named objects are not reachable from an unpackaged process. |
 | A keyboard accelerator on the menu item | The item's own definition carries none, while dozens of other items in the app do. |
 | The tray menu | Carries Show App, Quick Entry and similar; no Developer items. |
-| UI Automation (the screen-reader route) | Claude's window exposes only the three window-chrome buttons. The renderer's content is not in the accessibility tree, so the hamburger cannot be found -- and the native popup menu does not exist until it is opened. |
+| ~~UI Automation~~ | **This one is open** -- see above. It looked closed at first because the probe used `MainWindowHandle`, which on a multi-window Claude returns a *session* window: that window has no `Menu` button, and the renderer's accessibility tree is not built until a UI Automation client asks for it. Enumerating the process's top-level windows and picking the one titled `Claude` finds the menu. |
 | Our own Chromium extension | The loader verifies the manifest `key` against the store id, requires a byte-identical manifest and `_metadata/verified_contents.json`, checks every file hash, and refuses extra files and symlinks. |
 | A supported inject hook | None. Every `insertCSS`/`registerPreloadScript` uses an app-bundled path; there is no user stylesheet, user script or user preload. `developer_settings.json` accepts only `allowDevTools`. |
 | Claude's own RTL support | 19.9903 ships a `page-rtl` Tailwind variant, but no CSS selects on it and no switch turns it on -- and containers carry an explicit `dir="ltr"`, which beats any inherited direction. |
 
 Synthetic input (keystrokes or clicks sent to the menu) is **not** a fallback
 here: an earlier version did that and leaked input into other applications.
-No code in this repo synthesizes input, and none should.
+No code in this repo synthesizes input, and none should. The UI Automation
+walk is a different mechanism, not a softer version of the same one -- see
+above.
 
 Note also that the Developer menu is gated on the `workspace.developerModeEnabled`
 policy. If a managed workspace sets it to false the menu disappears, and there
@@ -446,8 +474,12 @@ claude-rtl-companion/
 │                                load the repo root as an unpacked extension
 ├── assets/icons/                extension icons
 ├── scripts/
-│   └── inject-snippet.js        the snippet that goes into DevTools
-│                                (embeds its own CSS)
+│   ├── inject-snippet.js        the snippet applied to every view
+│   │                            (embeds its own CSS)
+│   ├── cdp-inject.ps1           applies it to every view over the
+│   │                            main-process inspector
+│   └── enable-inspector.ps1     opens that inspector through Claude's own
+│                                menu, via Windows UI Automation
 ├── test/
 │   └── simulation.html          31-assertion harness mimicking Claude's DOM
 ├── docs/
