@@ -72,6 +72,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = Split-Path -Parent $PSCommandPath
+. "$scriptDir\scripts\common.ps1"
 if (-not $SnippetPath) { $SnippetPath = Join-Path $scriptDir 'scripts\inject-snippet.js' }
 
 # Raw run marker, written before anything else can fail -- answers "did the
@@ -668,27 +669,12 @@ namespace ClaudeRtl {
 
 # Claude 1.26832+ wraps window titles in Unicode bidi control marks
 # (U+202A "Claude" U+202C -- measured live), which silently breaks exact
-# and prefix title matching. Strip them before ANY comparison; activation
-# still uses the EXACT (marked) title string.
-function Strip-BidiMarks([string]$s) {
-    if ($null -eq $s) { return '' }
-    # Built from code points, never from literal characters: a .ps1 holding
-    # real U+200E bytes is read through the ANSI code page by Windows
-    # PowerShell 5.1 (1255 on a Hebrew machine), which turns a character class
-    # of them into mangled bytes whose range swallows ordinary letters -- it
-    # ate every "i". Keep this source pure ASCII.
-    $codes = @(0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
-               0x2066, 0x2067, 0x2068, 0x2069)
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($ch in $s.ToCharArray()) {
-        if ($codes -notcontains [int]$ch) { [void]$sb.Append($ch) }
-    }
-    return $sb.ToString()
-}
+# and prefix title matching. Remove-BidiMarks (scripts/common.ps1) strips them
+# before ANY comparison; activation still uses the EXACT (marked) title string.
 
 function Find-ClaudeMainTitle {
     [ClaudeRtl.WinEnum]::Titles() |
-        Where-Object { (Strip-BidiMarks $_) -eq 'Claude' } |
+        Where-Object { (Remove-BidiMarks $_) -eq 'Claude' } |
         Select-Object -First 1
 }
 

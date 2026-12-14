@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-14
+
+### Changed: shared helpers, and a walk that stops when it is refused
+Quality pass over the automation work (`/simplify`, four reviewers).
+- `scripts/common.ps1` is new, dot-sourced by the launcher and both scripts --
+  they still run standalone, as their own processes. It ends three copies of
+  the same knowledge: the bidi-mark stripper (the function that already shipped
+  one encoding bug, in two places), the port probe, and the "which claude.exe
+  is Claude Desktop" filter, whose MSIX path glob appeared twice.
+- A regex of `\uXXXX` escapes was the obvious way to write the stripper and was
+  rejected after trying it: the editing tools here turned the escape text back
+  into real characters on the way to disk, the file stopped being ASCII, and
+  the code-page bug returned immediately. Code points cannot be rewritten that
+  way, so the list stays numeric. That is now written down in the file.
+- The port probe reads the TCP listener table instead of dialling the port.
+  Measured in a cold process: 43-82 ms, against 414-487 ms for a connect to a
+  closed port and 731-1689 ms to an open one. The watcher polls every two
+  seconds, so it was spending a large part of each cycle inside connect().
+- The walk now reports a PERMANENT refusal (exit 2, no Developer menu, so a
+  managed workspace has developer mode off) apart from a transient one. The
+  caller stops retrying on a permanent refusal instead of counting attempts;
+  on such a machine that turns "reopen the menu on screen at every poll" into
+  one attempt. The attempt counter is gone.
+- The watcher defers its first walk. Its only caller is one that has just run
+  the walk and failed, so the menu used to open twice within a second.
+- `Join-Path` is no longer on the startup path; the cmdlet loads a module on
+  first use and that cost lands on every session start.
+- The mod matches the scripts' log PREFIX, not their wording. Matching phrases
+  like "developer mode" coupled this file to sentences in two PowerShell
+  scripts, where a reworded message would have dropped the reason silently --
+  the exact failure that had just been fixed.
+
+### Fixed: an abandoned mutex failed the next walk instead of being taken
+- A run that died holding the walk lock hands the next waiter an
+  `AbandonedMutexException` **together with the lock**. Treating that as a
+  failure exited without releasing, which abandoned the mutex again -- so one
+  crash would have broken every run after it. It now counts as acquisition.
+
+### Fixed: the debugger checkbox was matched by name alone
+- The Menu button and the Developer item were required to support
+  ExpandCollapse, but the checkbox was matched on its label prefix only, and
+  `Toggle()` was then called on whatever came back. That was the one step where
+  a collision with page content would have flipped the wrong control rather
+  than failing cleanly. It now requires the Toggle pattern too.
+
+### Reviewed and not changed
+- Caching the UI Automation tree (`CacheRequest`) and scoping the search to the
+  menu popup's own subtree would both cut work, but the walk runs once per
+  Claude run and the popup's topology is not something this could verify
+  without guessing. Noted, not done.
+- The nested `try`/`finally` around the mutex reads badly and could become a
+  function. Left alone: it behaves correctly, and restructuring control flow
+  was not worth the risk next to the fixes above.
+
 ### Fixed: the menu walk could match the open chat instead of the menu
 - The main window's accessibility tree includes the conversation. A message that
   renders `Developer` or `Menu` as its own text run -- bold, or inline code --

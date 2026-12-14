@@ -54,21 +54,17 @@ function Write-Info { param([string]$m) Write-Host "[enable-inspector] $m" }
 # The label the checkbox carries, without the "(localhost:NNNN)" tail.
 $ITEM_PREFIX = 'Enable Main Process Debugger'
 
-function Test-InspectorOpen {
-    param([int]$CandidatePort)
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $connect = $client.ConnectAsync('127.0.0.1', $CandidatePort)
-        if (-not $connect.Wait(400)) { return $false }
-        return (-not $connect.IsFaulted)
-    } catch {
-        return $false
-    } finally {
-        $client.Close()
-    }
-}
+# Plain string, not Join-Path: that cmdlet pulls in a module on first use,
+# and the cost lands on every session start, where this script is spawned.
+. "$PSScriptRoot\common.ps1"
 
-if (Test-InspectorOpen $Port) {
+# Exit codes the caller acts on. 1 is transient -- no main window yet, the
+# toggle did not take -- and worth another try as the app settles. 2 says the
+# walk will never succeed for this Claude run, so retrying only reopens the
+# menu on screen for nothing.
+$EXIT_PERMANENT = 2
+
+if (Test-PortOpen $Port) {
     Write-Info "Inspector is already open on $Port."
     exit 0
 }
@@ -83,26 +79,8 @@ try {
 $UIA = [System.Windows.Automation.AutomationElement]
 
 # Window titles and menu labels arrive wrapped in bidi marks on a Hebrew or
-# Arabic Windows, so nothing compares equal until they are stripped.
-#
-# Built from code points rather than from literal characters on purpose. A .ps1
-# that holds real U+200E bytes is read through the ANSI code page by Windows
-# PowerShell 5.1 -- 1255 on a Hebrew machine -- which turns a character class
-# of them into mangled bytes whose range swallows ordinary letters. It ate
-# every "i": the menu label came back as "Enable Man Process Debugger" and no
-# name ever matched. Keep this source pure ASCII.
-$BIDI_CODES = @(0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E,
-                0x2066, 0x2067, 0x2068, 0x2069)
-
-function Remove-BidiMarks {
-    param([string]$Text)
-    if (-not $Text) { return '' }
-    $sb = New-Object System.Text.StringBuilder
-    foreach ($ch in $Text.ToCharArray()) {
-        if ($BIDI_CODES -notcontains [int]$ch) { [void]$sb.Append($ch) }
-    }
-    return $sb.ToString()
-}
+# Arabic Windows, so nothing compares equal until Remove-BidiMarks (in
+# common.ps1) has stripped them.
 
 # Find the node with this name that is really the menu control.
 #
@@ -161,9 +139,7 @@ function Wait-ForElement {
     return $null
 }
 
-$claudePids = @(Get-Process -Name claude -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -like '*WindowsApps\Claude_*\app\claude.exe' } |
-    Select-Object -ExpandProperty Id)
+$claudePids = @(Get-ClaudeDesktopProcess | Select-Object -ExpandProperty Id)
 if ($claudePids.Count -eq 0) { Write-Info "Claude is not running."; exit 1 }
 
 # The menu lives on the MAIN window. Session windows carry their own title and
@@ -185,11 +161,21 @@ if (-not $main) {
 # Two walks that each read the checkbox as Off would both toggle it, and the
 # second toggle CLOSES the inspector the first one opened. The mutex is held
 # for the whole walk, and whoever gets it second re-checks the port below and
-# finds the work already done. Process exit releases it, so a crash cannot
-# wedge the next run.
+# finds the work already done.
+#
+# A run that died holding the lock does not wedge the next one: Windows hands
+# the next waiter an AbandonedMutexException AND the lock itself, so that is
+# acquisition, not failure. Treating it as failure would have exited without
+# releasing, abandoning the mutex again on every run from then on.
 $walkLock = New-Object System.Threading.Mutex($false, 'Local\claude-rtl-inspector-walk')
 $haveLock = $false
-try { $haveLock = $walkLock.WaitOne(30000) } catch { $haveLock = $false }
+try {
+    $haveLock = $walkLock.WaitOne(30000)
+} catch [System.Threading.AbandonedMutexException] {
+    $haveLock = $true
+} catch {
+    $haveLock = $false
+}
 if (-not $haveLock) {
     Write-Info "Another walk is already running and did not finish in time."
     exit 1
@@ -199,13 +185,13 @@ try {
 
 # Re-check now that the lock is held: a walk that finished while we waited has
 # already opened the inspector, and toggling again would close it.
-if (Test-InspectorOpen $Port) {
+if (Test-PortOpen $Port) {
     Write-Info "Inspector is already open on $Port (opened while waiting)."
     exit 0
 }
 
 $menuButton = Find-MenuControl $main 'Menu' ([System.Windows.Automation.ControlType]::Button)
-if (-not $menuButton) { Write-Info "The Menu button is not exposed; cannot open the menu."; exit 1 }
+if (-not $menuButton) { Write-Info "The Menu button is not exposed; cannot open the menu."; exit $EXIT_PERMANENT }
 
 try {
     if (-not (Expand-Element $menuButton 'the menu')) { exit 1 }
@@ -218,7 +204,10 @@ try {
         # workspace can remove the submenu outright, and then nothing here or
         # in the UI can open the inspector.
         Write-Info "No Developer menu. A managed workspace may have disabled developer mode."
-        exit 1
+        # Permanent for this Claude run: the policy will not change under us,
+        # so the caller must stop retrying instead of reopening the menu on
+        # screen at every poll for nothing.
+        exit $EXIT_PERMANENT
     }
     if (-not (Expand-Element $developer 'the Developer submenu')) { exit 1 }
 
@@ -229,7 +218,10 @@ try {
             [System.Windows.Automation.TreeScope]::Descendants,
             (New-Object System.Windows.Automation.PropertyCondition(
                 $UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::CheckBox))) |
-            Where-Object { (Remove-BidiMarks $_.Current.Name).StartsWith($ITEM_PREFIX) } |
+            Where-Object {
+                (Remove-BidiMarks $_.Current.Name).StartsWith($ITEM_PREFIX) -and
+                ($_.GetSupportedPatterns().ProgrammaticName -like 'Toggle*')
+            } |
             Select-Object -First 1
     }
 
@@ -253,7 +245,7 @@ try {
 
 $deadline = (Get-Date).AddMilliseconds($WaitMs)
 while ((Get-Date) -lt $deadline) {
-    if (Test-InspectorOpen $Port) { Write-Info "Inspector is open on $Port."; exit 0 }
+    if (Test-PortOpen $Port) { Write-Info "Inspector is open on $Port."; exit 0 }
     Start-Sleep -Milliseconds 250
 }
 

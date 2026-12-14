@@ -31,11 +31,17 @@ const ENABLE_HINT =
   '  hamburger menu -> Developer -> Enable Main Process Debugger\n' +
   'The fix applies by itself the moment you do -- nothing to re-run.'
 
-/** The lines that say WHY, as cdp-inject.ps1 and enable-inspector.ps1 print them. */
+/**
+ * The lines that say WHY. Matched on the scripts' own log PREFIXES, not on
+ * their wording: every explanation the walk prints already carries
+ * `[enable-inspector]`, so matching phrases like "developer mode" as well only
+ * coupled this file to sentences in two PowerShell scripts, where a reworded
+ * message would have silently dropped the reason again.
+ */
 function reasonLines(out: string): string {
   return out
     .split('\n')
-    .filter(line => /\[enable-inspector\]|No inspector on|Claude's main window|developer mode/i.test(line))
+    .filter(line => /\[enable-inspector\]|No inspector on/i.test(line))
     .map(line => line.trim())
     .join('\n')
 }

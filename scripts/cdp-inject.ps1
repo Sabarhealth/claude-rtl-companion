@@ -64,29 +64,7 @@ function Write-Info { param($Msg) Write-Host "[cdp-inject] $Msg" -ForegroundColo
 function Write-Ok   { param($Msg) Write-Host "[cdp-inject] $Msg" -ForegroundColor Green }
 function Write-Err  { param($Msg) Write-Host "[cdp-inject] $Msg" -ForegroundColor Red }
 
-# --------------------------------------------------------------------------
-# Locate the main-process inspector target
-# --------------------------------------------------------------------------
-# Claude 19.9903 moved the inspector from Node's default 9229 to 6665. With no
-# -Port, probe the known ports so one script serves both builds.
-#
-# Knock with a raw TCP connect before spending an HTTP request. Measured on
-# this machine: a closed loopback port costs 2202 ms through
-# Invoke-RestMethod but 356 ms through TcpClient, and the session-start
-# auto-run pays that for every closed port before it can give up.
-function Test-PortOpen {
-    param([int]$CandidatePort, [int]$TimeoutMs = 400)
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $connect = $client.ConnectAsync('127.0.0.1', $CandidatePort)
-        if (-not $connect.Wait($TimeoutMs)) { return $false }
-        return (-not $connect.IsFaulted)
-    } catch {
-        return $false
-    } finally {
-        $client.Close()
-    }
-}
+. "$PSScriptRoot\common.ps1"
 
 $portsToTry = if ($Port -gt 0) { @($Port) } else { @(6665, 9229) }
 
@@ -104,26 +82,41 @@ function Find-InspectorTargets {
 # Is Claude Desktop itself still up? The MSIX path is what distinguishes it
 # from the Claude Code CLI, which is also called claude.exe.
 function Test-ClaudeRunning {
-    $procs = @(Get-Process -Name claude -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -like '*WindowsApps\Claude_*\app\claude.exe' })
-    return ($procs.Count -gt 0)
+    return ((Get-ClaudeDesktopProcess).Count -gt 0)
 }
 
 # Open the inspector ourselves rather than asking for the menu click. The
-# walk is in enable-inspector.ps1 and is bounded: it is a no-op when the
-# inspector is already open, and it opens Claude's own menu for about a second
-# when it is not, so the tries are capped rather than run on every poll.
-$autoEnableTries = 0
-$MAX_AUTO_ENABLE = 3
+# walk is in enable-inspector.ps1: a no-op when the inspector is already open,
+# and about a second of Claude's own menu on screen when it is not.
+#
+# What bounds it is the reason it failed, not a try count. The walk reports a
+# PERMANENT refusal (no Developer menu, so a managed workspace has developer
+# mode off) apart from a transient one (no main window yet), and a permanent
+# refusal will not change under us -- counting attempts would just flash the
+# menu twice more for nothing. Transient failures are spaced instead, because
+# the app may still be coming up.
+#
+# In watch mode the first attempt is deferred: the only caller that waits is
+# one that has just run the walk itself and failed, so running it again
+# immediately opened the menu twice within a second.
+$autoEnableBlocked = $false
+if ($Wait -gt 0) {
+    $nextAutoEnable = (Get-Date).AddSeconds(15)
+} else {
+    $nextAutoEnable = Get-Date
+}
 
 function Invoke-AutoEnable {
-    if ($NoAutoEnable) { return $false }
-    if ($script:autoEnableTries -ge $MAX_AUTO_ENABLE) { return $false }
-    $script:autoEnableTries++
-    $enabler = Join-Path $PSScriptRoot 'enable-inspector.ps1'
-    if (-not (Test-Path $enabler)) { return $false }
-    & $enabler -Port $portsToTry[0]
-    return ($LASTEXITCODE -eq 0)
+    if ($NoAutoEnable -or $script:autoEnableBlocked) { return $false }
+    if ((Get-Date) -lt $script:nextAutoEnable) { return $false }
+    $script:nextAutoEnable = (Get-Date).AddSeconds(15)
+    & (Join-Path $PSScriptRoot 'enable-inspector.ps1') -Port $portsToTry[0]
+    $code = $LASTEXITCODE
+    if ($code -eq 2) {
+        Write-Info "The Developer menu is unavailable; not trying to open the inspector again."
+        $script:autoEnableBlocked = $true
+    }
+    return ($code -eq 0)
 }
 
 $hit = Find-InspectorTargets
@@ -151,8 +144,7 @@ if (-not $hit -and $Wait -gt 0) {
         }
         Start-Sleep -Seconds $WatchIntervalSeconds
         $hit = Find-InspectorTargets
-        if (-not $hit -and (Get-Date) -ge $nextAutoEnable) {
-            $nextAutoEnable = (Get-Date).AddSeconds(15)
+        if (-not $hit) {
             if (Invoke-AutoEnable) { $hit = Find-InspectorTargets }
         }
     }
