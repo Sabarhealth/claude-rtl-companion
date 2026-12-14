@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: the menu walk picked a node by tree order, not by what it can do
+- Reported from a clean install on another machine: `FindFirst` on the name
+  `Developer` returned a `Text` node rather than the `MenuItem`, because
+  Chromium can surface one menu row as several nodes and `FindFirst` hands back
+  whichever comes first. A `Text` node has no ExpandCollapse, so the walk
+  stopped at the submenu and `enable-inspector.ps1` reported the debugger item
+  missing.
+- **Not reproduced here**, which is the reason to fix it rather than to argue
+  about it: on this machine exactly one node carries the name, a `MenuItem`,
+  and `FindFirst` returns it. The tree's shape varies with the Chromium build
+  and with whichever client built it, so neither result generalizes.
+- `Find-ByName` is replaced by `Find-Expandable`, which enumerates every node
+  with the name and takes the first that supports ExpandCollapse -- selection
+  by capability rather than by position. Both lookups use it: `Menu` surfaces
+  as a `Button` and `Developer` as a `MenuItem`, so filtering on a fixed
+  control type would have needed a different type per call site and would still
+  have been a guess about the next build.
+- Verified against the live tree: `Menu` -> Button, `Developer` -> MenuItem,
+  one node named Developer and one of them expandable.
+
 ### Fixed: a bidi-stripping regex that deleted every "i" (PS 5.1 + ANSI code page)
 - `Strip-BidiMarks` in `claude-rtl.ps1` and `Remove-BidiMarks` in
   `enable-inspector.ps1` matched a character class written as literal

@@ -104,10 +104,29 @@ function Remove-BidiMarks {
     return $sb.ToString()
 }
 
-function Find-ByName {
+# Find the node with this name that can actually be opened.
+#
+# One menu label can surface as several nodes -- a Text node for the label and
+# a MenuItem for the row -- and FindFirst hands back whichever comes first in
+# tree order, which is not ours to choose. A clean install on another machine
+# hit exactly that: 'Developer' matched Text, Text, MenuItem, and the Text node
+# has no ExpandCollapse, so the walk stopped there. It does not reproduce here
+# (one MenuItem, nothing else), which is the point -- the shape of the tree
+# varies with the Chromium build and with whichever client built it, so it
+# cannot be relied on either way.
+#
+# So select by capability, not by position and not by a guessed control type:
+# the node we want is the one that can be expanded. That also covers the Menu
+# button, which has the same exposure and was matched the same loose way.
+function Find-Expandable {
     param($Element, [string]$Name)
     $cond = New-Object System.Windows.Automation.PropertyCondition($UIA::NameProperty, $Name)
-    return $Element.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    foreach ($candidate in @($Element.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))) {
+        foreach ($pattern in $candidate.GetSupportedPatterns()) {
+            if ($pattern.ProgrammaticName -like 'ExpandCollapse*') { return $candidate }
+        }
+    }
+    return $null
 }
 
 function Expand-Element {
@@ -157,13 +176,13 @@ if (-not $main) {
     exit 1
 }
 
-$menuButton = Find-ByName $main 'Menu'
+$menuButton = Find-Expandable $main 'Menu'
 if (-not $menuButton) { Write-Info "The Menu button is not exposed; cannot open the menu."; exit 1 }
 
 try {
     if (-not (Expand-Element $menuButton 'the menu')) { exit 1 }
 
-    $developer = Wait-ForElement { Find-ByName $main 'Developer' }
+    $developer = Wait-ForElement { Find-Expandable $main 'Developer' }
     if (-not $developer) {
         # Gated on the workspace.developerModeEnabled policy: a managed
         # workspace can remove the submenu outright, and then nothing here or
