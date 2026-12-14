@@ -104,23 +104,27 @@ function Remove-BidiMarks {
     return $sb.ToString()
 }
 
-# Find the node with this name that can actually be opened.
+# Find the node with this name that is really the menu control.
 #
-# One menu label can surface as several nodes -- a Text node for the label and
-# a MenuItem for the row -- and FindFirst hands back whichever comes first in
-# tree order, which is not ours to choose. A clean install on another machine
-# hit exactly that: 'Developer' matched Text, Text, MenuItem, and the Text node
-# has no ExpandCollapse, so the walk stopped there. It does not reproduce here
-# (one MenuItem, nothing else), which is the point -- the shape of the tree
-# varies with the Chromium build and with whichever client built it, so it
-# cannot be relied on either way.
+# A name on its own is ambiguous, and dangerously so: the main window's tree
+# includes the OPEN CHAT. Any message that renders "Developer" or "Menu" as its
+# own text run -- bold, or inline code -- becomes a Text element named exactly
+# that, and it sits ahead of the menu in tree order, so FindFirst returns chat
+# content and GetCurrentPattern throws "Unsupported Pattern". Reported from a
+# clean install where 'Developer' matched Text, Text, MenuItem, the two Text
+# nodes being inside `Chat messages`. The failure therefore depends on what the
+# conversation happens to show, which is why it passed here and failed there --
+# and people whose chat is ABOUT this plugin are the likeliest to be bitten.
 #
-# So select by capability, not by position and not by a guessed control type:
-# the node we want is the one that can be expanded. That also covers the Menu
-# button, which has the same exposure and was matched the same loose way.
-function Find-Expandable {
-    param($Element, [string]$Name)
-    $cond = New-Object System.Windows.Automation.PropertyCondition($UIA::NameProperty, $Name)
+# So require both: the control type the menu actually uses, and the pattern we
+# are about to call. Either test alone would have fixed the report; together
+# they also survive page content that holds a Button named "Menu" or a
+# collapsible row named "Developer".
+function Find-MenuControl {
+    param($Element, [string]$Name, $ControlType)
+    $cond = New-Object System.Windows.Automation.AndCondition(
+        (New-Object System.Windows.Automation.PropertyCondition($UIA::NameProperty, $Name)),
+        (New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, $ControlType)))
     foreach ($candidate in @($Element.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond))) {
         foreach ($pattern in $candidate.GetSupportedPatterns()) {
             if ($pattern.ProgrammaticName -like 'ExpandCollapse*') { return $candidate }
@@ -176,13 +180,39 @@ if (-not $main) {
     exit 1
 }
 
-$menuButton = Find-Expandable $main 'Menu'
+# One walk at a time. A session start can run the injector while the launcher's
+# watcher is running its own -- both were seen in the same second in a run log.
+# Two walks that each read the checkbox as Off would both toggle it, and the
+# second toggle CLOSES the inspector the first one opened. The mutex is held
+# for the whole walk, and whoever gets it second re-checks the port below and
+# finds the work already done. Process exit releases it, so a crash cannot
+# wedge the next run.
+$walkLock = New-Object System.Threading.Mutex($false, 'Local\claude-rtl-inspector-walk')
+$haveLock = $false
+try { $haveLock = $walkLock.WaitOne(30000) } catch { $haveLock = $false }
+if (-not $haveLock) {
+    Write-Info "Another walk is already running and did not finish in time."
+    exit 1
+}
+
+try {
+
+# Re-check now that the lock is held: a walk that finished while we waited has
+# already opened the inspector, and toggling again would close it.
+if (Test-InspectorOpen $Port) {
+    Write-Info "Inspector is already open on $Port (opened while waiting)."
+    exit 0
+}
+
+$menuButton = Find-MenuControl $main 'Menu' ([System.Windows.Automation.ControlType]::Button)
 if (-not $menuButton) { Write-Info "The Menu button is not exposed; cannot open the menu."; exit 1 }
 
 try {
     if (-not (Expand-Element $menuButton 'the menu')) { exit 1 }
 
-    $developer = Wait-ForElement { Find-Expandable $main 'Developer' }
+    $developer = Wait-ForElement {
+        Find-MenuControl $main 'Developer' ([System.Windows.Automation.ControlType]::MenuItem)
+    }
     if (-not $developer) {
         # Gated on the workspace.developerModeEnabled policy: a managed
         # workspace can remove the submenu outright, and then nothing here or
@@ -229,3 +259,11 @@ while ((Get-Date) -lt $deadline) {
 
 Write-Info "The item was toggled but port $Port never opened."
 exit 1
+
+} finally {
+    # Hold the walk lock until the port has been waited for, not just until the
+    # toggle: a second walk that started in between would read the state before
+    # the inspector finished coming up.
+    if ($haveLock) { try { $walkLock.ReleaseMutex() } catch { } }
+    try { $walkLock.Dispose() } catch { }
+}

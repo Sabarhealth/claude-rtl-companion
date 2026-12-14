@@ -255,11 +255,18 @@ function Set-ClaudeDevToolsEnv {
         Add-Type -TypeDefinition $EnvBroadcastSrc -Language CSharp
     }
 
+    $had = [Environment]::GetEnvironmentVariable('CLAUDE_DEV_TOOLS', 'User')
     [Environment]::SetEnvironmentVariable('CLAUDE_DEV_TOOLS', $Value, 'User')
     try { [EnvBroadcast]::Notify() } catch { }
 
     if ($null -eq $Value -or $Value -eq '') {
-        Write-Info "Removed CLAUDE_DEV_TOOLS user env var."
+        # Saying "Removed" when there was nothing to remove reads like the tool
+        # changed something it did not touch.
+        if ($had) {
+            Write-Info "Removed CLAUDE_DEV_TOOLS user env var (was '$had')."
+        } else {
+            Write-Info "CLAUDE_DEV_TOOLS was not set; nothing to clear."
+        }
     } else {
         Write-Info "Set CLAUDE_DEV_TOOLS = '$Value' (user scope, broadcast to Explorer)."
     }
@@ -488,7 +495,7 @@ function Invoke-DisableDevModeMode {
 
 function Invoke-SetupMode {
     Write-Info "=== Claude RTL Companion -- Setup ==="
-    Write-Info "Step 1/3: enable allowDevTools in config.json"
+    Write-Info "Step 1/2: enable allowDevTools in config.json"
     Invoke-EnableDevModeMode
 
     Write-Info ""
@@ -496,20 +503,17 @@ function Invoke-SetupMode {
     # That was needed when injection meant pasting into the Console; injection
     # now goes through the main-process inspector, so the variable only makes
     # DevTools pop up unbidden. Clear any value left over from older setups.
-    Write-Info "Step 2/3: clear CLAUDE_DEV_TOOLS (no longer needed; it force-opened DevTools)"
+    Write-Info "Step 2/2: clear CLAUDE_DEV_TOOLS (no longer needed; it force-opened DevTools)"
     Set-ClaudeDevToolsEnv -Value ''
-
-    Write-Info ""
-    Write-Info "Step 3/3: copy current RTL snippet to clipboard"
-    try { Copy-SnippetToClipboard } catch { Write-Warn "Could not copy snippet: $_" }
 
     Write-Host ""
     Write-Ok "Setup complete. Next:"
     Write-Host "  1. Close Claude Desktop completely (also from the system tray)."
-    Write-Host "  2. Reopen Claude. DevTools should auto-open in a separate window."
-    Write-Host "  3. In DevTools click the Console tab, then Ctrl+V then Enter."
+    Write-Host "  2. Reopen Claude. That is all -- every Claude Code session start"
+    Write-Host "     applies the fix, and opens the main-process debugger itself if"
+    Write-Host "     it is closed, so there is nothing to click and nothing to paste."
     Write-Host ""
-    Write-Info "For a permanent one-click flow, see Option A (DevTools Snippets) in the README."
+    Write-Info "Install the plugin too, for /rtl on demand: see the README."
 }
 
 function Invoke-CopySnippetMode {
@@ -706,10 +710,14 @@ function Invoke-InjectMode {
         }
 
         Update-RepoQuietly
-        [void](Invoke-CdpInject)
+        # Discarding this made a failed Inject exit 0, so anything scripted on
+        # top of it -- or anyone reading %ERRORLEVEL% -- was told the snippet
+        # had been applied when nothing had been.
+        $injected = Invoke-CdpInject
     } finally {
         try { Stop-Transcript -ErrorAction SilentlyContinue | Out-Null } catch {}
     }
+    if (-not $injected) { exit 1 }
 }
 
 

@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed: the menu walk could match the open chat instead of the menu
+- The main window's accessibility tree includes the conversation. A message that
+  renders `Developer` or `Menu` as its own text run -- bold, or inline code --
+  becomes a `Text` element with exactly that name, ahead of the menu in tree
+  order, so `FindFirst` on the name returned chat content and
+  `GetCurrentPattern` threw "Unsupported Pattern". Reported from a clean install
+  where `Developer` matched Text, Text, MenuItem, the Text nodes sitting inside
+  `Chat messages`.
+- **Confirmed here after first being dismissed.** An earlier pass found one node
+  on this machine and called the report overstated. That was wrong: the walk
+  reads the MAIN window, and this machine's reproduction depends on what that
+  window's conversation shows. Enumerating a session window whose chat is about
+  this plugin found **7** Text nodes named `Developer` and **3** named `Menu` --
+  so the reported failure, and the report's untested prediction that `Menu`
+  would break the same way, are both real.
+- `Find-ByName` becomes `Find-MenuControl`, which requires the control type the
+  menu actually uses (Button for `Menu`, MenuItem for `Developer`) **and**
+  ExpandCollapse support. Either test alone fixes the report; together they also
+  survive page content holding a Button named `Menu` or a collapsible row named
+  `Developer`. Verified: the helper picks the Button and MenuItem in the main
+  window and rejects all ten chat Text nodes.
+- **One walk at a time.** A session start can run the injector while the
+  launcher's watcher runs its own -- both appeared in the same second in a run
+  log. Two walks that each read the checkbox as Off would both toggle, and the
+  second toggle CLOSES the inspector the first opened. A named mutex now spans
+  the whole walk, and whoever takes it second re-checks the port and exits 0.
+
+### Fixed: a failed `-Mode Inject` reported success
+- `Invoke-InjectMode` discarded the result with `[void]`, so a run that injected
+  nothing still exited 0. It now exits 1, which anything scripted on top of it
+  can see.
+
+### Fixed: `/rtl` hid the reason it failed
+- Output matching "No inspector on" was replaced wholesale with a generic "the
+  inspector is closed", discarding the `[enable-inspector]` lines that say WHY
+  -- the one thing the user did not already know. Those lines are now quoted.
+
+### Changed: `Setup` no longer describes the retired DevTools flow
+- "Next" still told people DevTools would auto-open and to paste the snippet in
+  the Console, in the same run that clears `CLAUDE_DEV_TOOLS` to stop DevTools
+  auto-opening. Setup also copied the snippet to the clipboard for that same
+  retired flow. Both are gone; Setup is two steps, and says that reopening
+  Claude is all that is left.
+- "Removed CLAUDE_DEV_TOOLS user env var." was printed even when the variable
+  was not set. It now reports what was actually there.
+
+### Fixed: changelog wording about the `Ctrl+Alt+R` hotkey
+- An entry called the hotkey removed, while `-Mode InstallShortcut` still
+  creates it and the README still documents it. What was removed was the global
+  hotkey that fired wherever the keyboard pointed; the shortcut's own hotkey
+  stays, and is simply no longer something anyone has to press.
+
 ### Fixed: the menu walk picked a node by tree order, not by what it can do
 - Reported from a clean install on another machine: `FindFirst` on the name
   `Developer` returned a `Text` node rather than the `MenuItem`, because
@@ -110,10 +162,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   more: the injector and the hook read `inject-snippet.js` directly.
   `-Mode CopySnippet` still copies on request.
 - Rewrote "Per-session workflow", which recommended the wrong route (DevTools
-  on a single view) and still documented the removed `Ctrl+Alt+R` hotkey as the
-  per-session trigger. It now states the single flow, what happens around the
-  click, why the click cannot be removed, and keeps the DevTools route only as
-  a fallback for when the Developer menu is unavailable.
+  on a single view) and still presented the `Ctrl+Alt+R` shortcut hotkey as the
+  per-session trigger -- the hotkey itself is still created by
+  `-Mode InstallShortcut` and is still a fine manual trigger; it is simply no
+  longer something anyone has to press. It now states the single flow, what
+  happens around the click, and keeps the DevTools route only as a fallback for
+  when the Developer menu is unavailable.
 
 ### Documented: how an update actually reaches another machine
 - Auto-update is now on for this marketplace locally, which is what had kept
